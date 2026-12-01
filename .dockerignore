@@ -1,0 +1,14 @@
+.git
+.agents
+.aws
+.codex
+**/node_modules
+**/.next
+**/.env*
+**/*.sqlite*
+**/*.db
+**/*.db-*
+**/*.log
+**/*.tsbuildinfo
+**/next-env.d.ts
+.tt-*

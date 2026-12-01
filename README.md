@@ -4,13 +4,32 @@
 
 ## 起動
 
-Node.js 24 と npm が必要です。Web と Bot を同じホストで動かし、両方から書き込めるローカルディスク上の SQLite ファイルを `DATABASE_PATH` で指定します。親ディレクトリを用意すると、初回アクセス時に DB スキーマが適用されます。Bot は 1 プロセスで実行してください。
+Node.js で直接起動する場合は Node.js 24 と npm が必要です。Web と Bot を同じホストで動かし、両方から書き込めるローカルディスク上の SQLite ファイルを `DATABASE_PATH` で指定します。親ディレクトリを用意すると、初回アクセス時に DB スキーマが適用されます。Bot は 1 プロセスで実行してください。
 
 Discord アプリで `APP_URL/api/auth/callback` を実際の URL に置き換えて OAuth2 のリダイレクト URI に登録します。対象サーバーに Bot とアプリコマンドをインストールし、連携先の閲覧・メッセージ履歴の取得・メッセージと Embed の送信に必要な権限を設定します。Developer Portal の Bot 設定で Message Content Intent を有効にします。
 
 `DISCORD_GUILD_ID` に内部サーバーの ID、`DISCORD_EXTERNAL_GUILD_IDS` に外部サーバーの ID をカンマ区切りで指定します。同じ Bot をすべての対象サーバーに招待してください。操作権限と Web ログインは内部サーバーの所属・ロールで判定します。プロジェクト設定で各サーバーのチャンネル ID を指定でき、外部サーバーのチャンネルは「外部用」として登録します。
 
 `.env.example` を `.env` にコピーして値を埋めます。セッション用の秘密値は `openssl rand -hex 32` で生成でき、作成権限のロール ID はカンマ区切りで指定できます。Web のサーバー側も Discord のユーザー・ロール候補取得に Bot トークンを使います。
+
+### Docker Compose
+
+```sh
+docker compose up -d --build
+docker compose logs -f web bot
+```
+
+Web は既定でホストの 3000 番ポートに公開されます。`WEB_PORT` を設定する場合は、`APP_URL` と Discord の OAuth リダイレクト URI も実際にアクセスする URL に合わせてください。
+
+Web と Bot は、永続ボリューム `threadtracker-data` 上の `/data/threadtracker.sqlite` を共有します。Compose では `.env` の `DATABASE_PATH` よりコンテナ内のパスが優先されます。既存データを引き継ぐ場合は、初回起動前に SQLite のバックアップをボリュームに取り込んでください。たとえば、既存の Web と Bot を停止し、リポジトリ直下の `threadtracker.sqlite` を移す場合は以下のようにします。
+
+```sh
+sqlite3 threadtracker.sqlite ".backup /tmp/threadtracker-backup.sqlite"
+docker compose build bot
+docker compose run --rm -T --no-deps bot sh -c 'set -C; cat > "$DATABASE_PATH"' < /tmp/threadtracker-backup.sqlite
+```
+
+### Node.js で直接起動
 
 ```sh
 npm ci
