@@ -1,0 +1,25 @@
+{
+  "name": "threadtracker",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "web": "npm run dev -w apps/web",
+    "bot": "npm run start -w apps/discord-bot",
+    "build": "npm run build -w apps/web",
+    "check": "tsc --noEmit",
+    "format": "prettier --write \"apps/**/*.{ts,tsx,mjs,css,json}\" \"packages/**/*.{ts,tsx,mjs,css,json}\" package.json package-lock.json tsconfig.json",
+    "format:check": "prettier --check \"apps/**/*.{ts,tsx,mjs,css,json}\" \"packages/**/*.{ts,tsx,mjs,css,json}\" package.json package-lock.json tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "prettier": "^3.10.1",
+    "tsx": "^4",
+    "typescript": "^5.9.3"
+  }
+}

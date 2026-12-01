@@ -1,0 +1,603 @@
+import {
+  ActionRowBuilder,
+  ComponentType,
+  UserSelectMenuBuilder,
+  ChannelType,
+  Client,
+  Events,
+  GatewayIntentBits,
+  MessageFlags,
+  SlashCommandBuilder,
+} from "discord.js";
+import {
+  activeNotification,
+  activityBody,
+  deadlineDate,
+  completeNotification,
+  configuration,
+  createForumTicket,
+  destination,
+  discordGuildIds,
+  getTicket,
+  ingestMessage,
+  linkTicket,
+  pending,
+  publicSummary,
+  retryNotification,
+  setTicket,
+  ticketAt,
+  tickets,
+  unlinkTicket,
+  type Actor,
+} from "@threadtracker/core";
+
+const token = process.env.DISCORD_BOT_TOKEN;
+const guildId = process.env.DISCORD_GUILD_ID;
+if (!token || !guildId)
+  throw new Error("DISCORD_BOT_TOKEN and DISCORD_GUILD_ID are required");
+
+const allowedGuilds = new Set(discordGuildIds(guildId));
+
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+  ],
+});
+const names = [
+  ["status", "ステータスを設定", "status"],
+  ["priority", "優先度を設定", "priority"],
+  ["deadline", "期限を設定（YYYY-MM-DD または ISO 8601）", "due"],
+  ["milestone", "マイルストーンを設定", "milestone"],
+  ["link-ticket", "未連携チケットをこの場所に紐づける", "id"],
+] as const;
+const commands = [
+  ...names.map(([name, description, key]) =>
+    new SlashCommandBuilder()
+      .setName(name)
+      .setDescription(description)
+      .addStringOption((option) =>
+        option
+          .setName(key)
+          .setDescription(description)
+          .setRequired(true)
+          .setAutocomplete(name !== "deadline"),
+      ),
+  ),
+  new SlashCommandBuilder().setName("summary").setDescription("チケットの概要"),
+  new SlashCommandBuilder()
+    .setName("unlink-ticket")
+    .setDescription("チケットの連携を解除"),
+  new SlashCommandBuilder()
+    .setName("assign")
+    .setDescription("候補から担当者を選んで上書き")
+    .addBooleanOption((option) =>
+      option.setName("clear").setDescription("担当者を全員解除"),
+    ),
+  new SlashCommandBuilder()
+    .setName("set")
+    .setDescription("カスタムフィールドを設定")
+    .addStringOption((option) =>
+      option
+        .setName("field")
+        .setDescription("フィールド")
+        .setRequired(true)
+        .setAutocomplete(true),
+    )
+    .addStringOption((option) =>
+      option
+        .setName("value")
+        .setDescription("値。複数指定はカンマ区切り")
+        .setRequired(true)
+        .setAutocomplete(true),
+    ),
+  new SlashCommandBuilder()
+    .setName("due-tickets")
+    .setDescription("閲覧できる連携済みチケットを期限順に表示"),
+];
+
+const noMentions = { parse: [] as [] };
+let sending = false;
+async function deliver() {
+  if (sending) return;
+  sending = true;
+  try {
+    for (const item of pending()) {
+      try {
+        const channel = await client.channels.fetch(item.channel);
+        const targetGuild = ticketAt(item.channel)?.channel_guild;
+        if (
+          !targetGuild ||
+          !allowedGuilds.has(targetGuild) ||
+          !activeNotification(item)
+        ) {
+          completeNotification(item, false);
+          continue;
+        }
+        if (!channel?.isSendable()) throw new Error("Channel is not sendable");
+        const assignees =
+          item.kind === "assignees"
+            ? /^-# 担当者が「([\d ,]+)」に変更されました$/.exec(item.body)?.[1]
+            : undefined;
+        const ids = assignees?.split(/[ ,]+/).filter(Boolean) ?? [];
+        const body = (
+          ids.length && ids.every((id) => /^\d{17,20}$/.test(id))
+            ? `-# 担当者が「${[...new Set(ids)].map((id) => `<@${id}>`).join("、")}」に変更されました`
+            : activityBody(item.kind, item.body)
+        ).slice(0, 2000);
+        const sender =
+          item.kind === "コメント" || item.kind === "転送"
+            ? `-# 送信者 <@${item.actor}>`
+            : null;
+        const fitsInContent =
+          !sender || sender.length + 1 + body.length <= 2000;
+        const content = sender
+          ? fitsInContent
+            ? `${sender}\n${body}`
+            : sender
+          : body;
+        const users = assignees
+          ? Array.from(content.matchAll(/<@(\d{17,20})>/g), (match) => match[1])
+          : [];
+        await channel.send({
+          content,
+          embeds: fitsInContent ? undefined : [{ description: body }],
+          allowedMentions: users.length ? { ...noMentions, users } : noMentions,
+          nonce: String(item.id),
+          enforceNonce: true,
+        });
+        completeNotification(item, true);
+      } catch (error) {
+        console.error("Delivery failed", item.id, error);
+        retryNotification(item);
+      }
+    }
+  } finally {
+    sending = false;
+  }
+}
+
+client.once(Events.ClientReady, async (ready) => {
+  try {
+    const definitions = commands.map((command) => command.toJSON());
+    await Promise.allSettled(
+      [...allowedGuilds].map(async (id) => {
+        try {
+          await (await ready.guilds.fetch(id)).commands.set(definitions);
+        } catch (error) {
+          console.error("Discord command registration failed", id, error);
+        }
+      }),
+    );
+    setInterval(() => void deliver().catch(console.error), 1500);
+    console.log(`ThreadTracker ready as ${ready.user.tag}`);
+  } catch (error) {
+    console.error(error);
+    process.exitCode = 1;
+    client.destroy();
+  }
+});
+
+client.on(Events.ThreadCreate, async (thread, newlyCreated) => {
+  if (!newlyCreated || !thread.parentId || !allowedGuilds.has(thread.guild.id))
+    return;
+  try {
+    if (!destination(thread.parentId)?.forum) return;
+    const starter = await thread.fetchStarterMessage();
+    if (starter && !starter.author.bot)
+      createForumTicket(
+        thread.parentId,
+        thread.id,
+        starter.author.id,
+        thread.name,
+        starter.content,
+        thread.guild.id,
+      );
+  } catch (error) {
+    console.error("Forum intake failed", thread.id, error);
+  }
+});
+
+client.on(Events.MessageCreate, (message) => {
+  if (
+    !message.guildId ||
+    !allowedGuilds.has(message.guildId) ||
+    message.author.bot ||
+    message.webhookId
+  )
+    return;
+  try {
+    const { channel } = message;
+    if (
+      channel.isThread() &&
+      channel.parentId &&
+      destination(channel.parentId)?.forum
+    ) {
+      if (message.id === channel.id) {
+        createForumTicket(
+          channel.parentId,
+          channel.id,
+          message.author.id,
+          channel.name,
+          message.content,
+          message.guildId,
+        );
+        return;
+      }
+    }
+    ingestMessage(
+      message.channelId,
+      message.id,
+      message.author.id,
+      message.content,
+    );
+  } catch (error) {
+    console.error("Comment intake failed", message.id, error);
+  }
+});
+
+client.on(Events.InteractionCreate, async (interaction) => {
+  if (!(interaction.isChatInputCommand() || interaction.isAutocomplete()))
+    return;
+  try {
+    if (
+      !interaction.guildId ||
+      !allowedGuilds.has(interaction.guildId) ||
+      !interaction.member
+    )
+      throw new Error("対象のサーバー内で実行してください");
+    const linked = ticketAt(interaction.channelId);
+    const ticket =
+      linked?.channel_guild === interaction.guildId ? linked : undefined;
+    const name = interaction.commandName;
+    if (!interaction.isAutocomplete()) {
+      if (name === "summary" && ticket?.external) {
+        const summary = publicSummary(ticket);
+        await interaction.reply({
+          embeds: [
+            {
+              title: "チケット概要",
+              fields: [
+                { name: "ステータス", value: summary.status.slice(0, 1024) },
+                { name: "優先度", value: summary.priority.slice(0, 1024) },
+              ],
+            },
+          ],
+          allowedMentions: noMentions,
+        });
+        return;
+      }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    }
+    const member =
+      interaction.guildId === guildId
+        ? interaction.member
+        : await (
+            await client.guilds.fetch(guildId)
+          ).members.fetch({ user: interaction.user.id, force: true });
+    const actor: Actor = {
+      id: interaction.user.id,
+      guild: guildId,
+      roles: Array.isArray(member.roles)
+        ? member.roles
+        : [...member.roles.cache.keys()],
+    };
+    if (interaction.isAutocomplete()) {
+      const focused = interaction.options.getFocused(true);
+      const query = focused.value.toLowerCase();
+      if (name === "link-ticket") {
+        const channel =
+          interaction.channel ??
+          (await client.channels.fetch(interaction.channelId));
+        if (
+          ticket ||
+          !channel ||
+          channel.type === ChannelType.GuildForum ||
+          !channel.isTextBased()
+        ) {
+          await interaction.respond([]);
+          return;
+        }
+        const target = destination(
+          channel.id,
+          channel.isThread() ? channel.parentId : null,
+        );
+        const candidates =
+          target?.guild === interaction.guildId
+            ? tickets(actor).filter(
+                (item) =>
+                  item.project === target.project &&
+                  !item.channel &&
+                  (item.title.toLowerCase().includes(query) ||
+                    item.key.toLowerCase().includes(query) ||
+                    item.id.toLowerCase().includes(query)),
+              )
+            : [];
+        await interaction.respond(
+          candidates.slice(0, 25).map((item) => ({
+            name: `${item.key} · ${item.title.slice(0, 97 - item.key.length)}`,
+            value: item.key,
+          })),
+        );
+        return;
+      }
+      const config = ticket ? configuration(actor, ticket.project) : null;
+      let choices: { name: string; value: string }[] = [];
+      if (config && (name === "status" || name === "priority")) {
+        choices = config.options
+          .filter((option) => option.kind === name)
+          .map((option) => ({ name: option.name, value: option.slug }));
+      }
+      if (config && name === "milestone")
+        choices = config.milestones.map((item) => ({
+          name: item.name,
+          value: item.id,
+        }));
+      if (config && name === "set" && focused.name === "field")
+        choices = config.fields.map((field) => ({
+          name: field.name,
+          value: field.id,
+        }));
+      if (config && name === "set" && focused.name === "value") {
+        const field = config.fields.find(
+          (item) => item.id === interaction.options.getString("field"),
+        );
+        if (field) {
+          const multiple = ["choices", "users", "roles"].includes(field.kind);
+          const raw = focused.value;
+          const prefix = multiple ? raw.slice(0, raw.lastIndexOf(",") + 1) : "";
+          const needle = raw.slice(prefix.length).trim();
+          const guild = interaction.guild;
+          if (field.kind.startsWith("role") && guild) {
+            const roles = await guild.roles.fetch();
+            choices = [...roles.values()]
+              .filter(
+                (role) =>
+                  role.name.toLowerCase().includes(needle.toLowerCase()) ||
+                  role.id === needle,
+              )
+              .map((role) => ({ name: role.name, value: prefix + role.id }));
+          } else if (field.kind.startsWith("user") && guild && needle) {
+            const members = /^\d{17,20}$/.test(needle)
+              ? [await guild.members.fetch(needle)]
+              : [
+                  ...(
+                    await guild.members.search({ query: needle, limit: 25 })
+                  ).values(),
+                ];
+            choices = members.map((member) => ({
+              name: member.displayName,
+              value: prefix + member.id,
+            }));
+          } else if (field.kind === "choice" || field.kind === "choices") {
+            choices = (JSON.parse(field.choices) as string[])
+              .filter((value) =>
+                value.toLowerCase().includes(needle.toLowerCase()),
+              )
+              .map((value) => ({
+                name: value,
+                value:
+                  prefix +
+                  (multiple ? JSON.stringify([value]).slice(1, -1) : value),
+              }));
+          }
+        }
+      }
+      await interaction.respond(
+        choices
+          .filter(
+            (choice) =>
+              choice.value.length <= 100 &&
+              ((name === "set" && focused.name === "value") ||
+                choice.name.toLowerCase().includes(query) ||
+                choice.value.toLowerCase().includes(query)),
+          )
+          .slice(0, 25)
+          .map((choice) => ({ ...choice, name: choice.name.slice(0, 100) })),
+      );
+      return;
+    }
+    if (name === "due-tickets") {
+      const lines = tickets(actor)
+        .filter((item) => item.channel && item.due && !item.done)
+        .sort((left, right) => left.due!.localeCompare(right.due!))
+        .slice(0, 10)
+        .map(
+          (item) =>
+            `${item.due! < new Date().toISOString() ? "期限超過 " : ""}${deadlineDate(item.due!)} ${item.key} · ${item.title.slice(0, 120)}`,
+        );
+      await interaction.editReply({
+        content: lines.join("\n") || "期限のあるチケットはありません",
+        allowedMentions: noMentions,
+      });
+      return;
+    }
+    if (name === "link-ticket") {
+      const channel =
+        interaction.channel ??
+        (await client.channels.fetch(interaction.channelId));
+      if (
+        !channel ||
+        channel.type === ChannelType.GuildForum ||
+        !channel.isTextBased()
+      )
+        throw new Error("テキストチャンネルかスレッドを指定してください");
+      linkTicket(
+        actor,
+        interaction.options.getString("id", true),
+        channel.id,
+        channel.isThread() ? channel.parentId : null,
+        interaction.guildId,
+      );
+    } else {
+      if (!ticket)
+        throw new Error("連携済みのチャンネルまたはスレッドで実行してください");
+      const current = getTicket(actor, ticket.id);
+      if (name === "summary") {
+        const summary = publicSummary(current);
+        await interaction.editReply({
+          embeds: [
+            {
+              title: `${current.key} · ${current.title}`.slice(0, 256),
+              description: current.description.slice(0, 4000) || "説明なし",
+              fields: [
+                { name: "ステータス", value: summary.status.slice(0, 1024) },
+                { name: "優先度", value: summary.priority.slice(0, 1024) },
+                {
+                  name: "期限",
+                  value: current.due ? deadlineDate(current.due) : "未設定",
+                },
+              ],
+            },
+          ],
+          allowedMentions: noMentions,
+        });
+        return;
+      }
+      if (name === "unlink-ticket")
+        unlinkTicket(actor, current.id, interaction.channelId);
+      else if (name === "assign") {
+        if (interaction.options.getBoolean("clear")) {
+          setTicket(
+            actor,
+            current.id,
+            "assignees",
+            "",
+            undefined,
+            interaction.channelId,
+            current.link,
+          );
+          await interaction.editReply("担当者を解除しました。");
+          return;
+        }
+        const select = new UserSelectMenuBuilder()
+          .setCustomId("assign-users")
+          .setPlaceholder("担当者を選択")
+          .setMinValues(1)
+          .setMaxValues(25);
+        const message = await interaction.editReply({
+          content:
+            "担当者を選択してください。選択したユーザーで担当者を上書きします。",
+          components: [
+            new ActionRowBuilder<UserSelectMenuBuilder>().addComponents(select),
+          ],
+        });
+        const selection = await message
+          .awaitMessageComponent({
+            componentType: ComponentType.UserSelect,
+            filter: (choice) =>
+              choice.customId === "assign-users" && choice.user.id === actor.id,
+            time: 120_000,
+          })
+          .catch(() => null);
+        if (!selection) {
+          await interaction.editReply({
+            content: "担当者の選択がタイムアウトしました。",
+            components: [],
+          });
+          return;
+        }
+        await selection.deferUpdate();
+        try {
+          const guild =
+            selection.guild?.id === actor.guild
+              ? selection.guild
+              : await client.guilds.fetch(actor.guild);
+          const member = await guild.members.fetch({
+            user: actor.id,
+            force: true,
+          });
+          const updatedActor = {
+            ...actor,
+            roles: [...member.roles.cache.keys()],
+          };
+          setTicket(
+            updatedActor,
+            current.id,
+            "assignees",
+            selection.values.join(","),
+            undefined,
+            interaction.channelId,
+            current.link,
+          );
+          await selection.editReply({
+            content: "担当者を更新しました。",
+            components: [],
+          });
+        } catch (error) {
+          const content =
+            error instanceof Error && !("code" in error)
+              ? error.message
+              : "担当者の更新に失敗しました。";
+          await selection.editReply({
+            content,
+            components: [],
+            allowedMentions: noMentions,
+          });
+        }
+        return;
+      } else if (name === "set") {
+        const fieldId = interaction.options.getString("field", true);
+        const field = configuration(actor, current.project).fields.find(
+          (item) => item.id === fieldId,
+        );
+        const raw = interaction.options.getString("value", true);
+        let value: string | string[] = raw;
+        if (field?.kind === "choices" && raw.startsWith('"')) {
+          const parsed: unknown = JSON.parse(`[${raw}]`);
+          if (
+            !Array.isArray(parsed) ||
+            !parsed.every((item) => typeof item === "string")
+          )
+            throw new Error("選択値が無効です");
+          value = parsed;
+        }
+        setTicket(
+          actor,
+          current.id,
+          "fields",
+          value,
+          fieldId,
+          interaction.channelId,
+        );
+      } else {
+        const key = names.find(([command]) => command === name)?.[2];
+        if (!key) throw new Error("不明なコマンド");
+        setTicket(
+          actor,
+          current.id,
+          key,
+          interaction.options.getString(key, true),
+          undefined,
+          interaction.channelId,
+        );
+      }
+    }
+    await interaction.editReply("更新しました");
+  } catch (error) {
+    if (interaction.isAutocomplete()) {
+      if (!interaction.responded)
+        await interaction.respond([]).catch(console.error);
+    } else {
+      const content =
+        error instanceof Error && !("code" in error)
+          ? error.message
+          : "操作に失敗しました";
+      if (interaction.deferred)
+        await interaction
+          .editReply({ content, allowedMentions: noMentions })
+          .catch(console.error);
+      else if (!interaction.replied)
+        await interaction
+          .reply({
+            content,
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: noMentions,
+          })
+          .catch(console.error);
+    }
+  }
+});
+
+await client.login(token);

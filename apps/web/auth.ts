@@ -1,0 +1,166 @@
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  randomBytes,
+} from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { cookies } from "next/headers";
+import type { Actor } from "@threadtracker/core";
+
+export function oauthConfig() {
+  const id = process.env.DISCORD_CLIENT_ID;
+  const secret = process.env.DISCORD_CLIENT_SECRET;
+  const base = process.env.APP_URL;
+  const guild = process.env.DISCORD_GUILD_ID;
+  if (!id || !secret || !base || !guild)
+    throw new Error("Discord OAuth configuration is incomplete");
+  return {
+    id,
+    secret,
+    base,
+    guild,
+    callback: new URL("/api/auth/callback", base).href,
+  };
+}
+
+function sessionKey() {
+  const secret = process.env.SESSION_SECRET;
+  if (!secret || secret.length < 32)
+    throw new Error("SESSION_SECRET must have at least 32 characters");
+  return createHash("sha256").update(secret).digest();
+}
+
+export function seal(token: string) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", sessionKey(), iv);
+  const payload = Buffer.concat([
+    cipher.update(
+      JSON.stringify({ token, expires: Date.now() + 8 * 3600_000 }),
+    ),
+    cipher.final(),
+  ]);
+  return Buffer.concat([iv, cipher.getAuthTag(), payload]).toString(
+    "base64url",
+  );
+}
+
+export async function actor(): Promise<Actor | null> {
+  const session = (await cookies()).get("tt_session")?.value;
+  if (!session) return null;
+  let token: string;
+  try {
+    const raw = Buffer.from(session, "base64url");
+    const decipher = createDecipheriv(
+      "aes-256-gcm",
+      sessionKey(),
+      raw.subarray(0, 12),
+    );
+    decipher.setAuthTag(raw.subarray(12, 28));
+    const sessionData = JSON.parse(
+      Buffer.concat([
+        decipher.update(raw.subarray(28)),
+        decipher.final(),
+      ]).toString(),
+    );
+    if (
+      typeof sessionData.token !== "string" ||
+      typeof sessionData.expires !== "number" ||
+      sessionData.expires <= Date.now()
+    )
+      return null;
+    token = sessionData.token;
+  } catch {
+    return null;
+  }
+  return actorFromToken(token);
+}
+
+export class DiscordAuthUnavailable extends Error {
+  constructor(readonly retryAt = Date.now() + 1_000) {
+    super("Discord の所属・ロールを確認できませんでした。");
+  }
+}
+
+type ActorLookup = {
+  result: Promise<Actor | null>;
+  expires: number;
+};
+
+// Next.js can load separate copies of this module for pages and route handlers.
+const processCache = globalThis as typeof globalThis & {
+  threadTrackerActorLookups?: Map<string, ActorLookup>;
+};
+const actorLookups = (processCache.threadTrackerActorLookups ??= new Map());
+const maxCachedLookups = 1024;
+
+export function actorFromToken(
+  token: string,
+  guild = oauthConfig().guild,
+): Promise<Actor | null> {
+  const key = `${guild}:${createHash("sha256").update(token).digest("hex")}`;
+  const cached = actorLookups.get(key);
+  if (cached && cached.expires > Date.now()) {
+    actorLookups.delete(key);
+    actorLookups.set(key, cached);
+    return cached.result;
+  }
+  actorLookups.delete(key);
+  if (actorLookups.size >= maxCachedLookups) {
+    const oldest = actorLookups.keys().next();
+    if (!oldest.done) actorLookups.delete(oldest.value);
+  }
+
+  const lookup: ActorLookup = {
+    expires: Infinity,
+    result: fetchDiscordActor(token, guild),
+  };
+  actorLookups.set(key, lookup);
+  void lookup.result.then(
+    (member) => {
+      lookup.expires = Date.now() + (member ? 30_000 : 5_000);
+    },
+    (error: unknown) => {
+      lookup.expires =
+        error instanceof DiscordAuthUnavailable ? error.retryAt : Date.now();
+    },
+  );
+  return lookup.result;
+}
+
+async function fetchDiscordActor(
+  token: string,
+  guild: string,
+): Promise<Actor | null> {
+  let retryAt: number | undefined;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await fetch(
+      `https://discord.com/api/v10/users/@me/guilds/${guild}/member`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+        signal: AbortSignal.timeout(4_000),
+      },
+    ).catch(() => null);
+
+    if (response?.ok) {
+      const member = await response.json().catch(() => null);
+      if (typeof member?.user?.id === "string" && Array.isArray(member.roles)) {
+        return { id: member.user.id, guild, roles: member.roles };
+      }
+    } else if (response && [401, 403, 404].includes(response.status)) {
+      return null;
+    }
+
+    const retryAfter = response?.headers.get("retry-after");
+    const wait = retryAfter == null ? 250 : Number(retryAfter) * 1_000;
+    if (response?.status === 429) {
+      retryAt = Date.now() + (Number.isFinite(wait) && wait > 0 ? wait : 1_000);
+    }
+    if (attempt === 0) {
+      if (!Number.isFinite(wait) || wait < 0 || wait > 2_000) break;
+      await delay(wait);
+    }
+  }
+  throw new DiscordAuthUnavailable(retryAt);
+}

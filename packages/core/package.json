@@ -1,0 +1,9 @@
+{
+  "name": "@threadtracker/core",
+  "private": true,
+  "type": "module",
+  "exports": "./index.ts",
+  "dependencies": {
+    "@threadtracker/db": "*"
+  }
+}

@@ -1,0 +1,377 @@
+import { TicketTypeSelect } from "../../../components/ticket-type-select";
+import { TicketAutosave } from "../../../components/ticket-autosave";
+import { DiscordAvatar } from "../../../components/discord-avatar";
+import { getDiscordProfiles } from "../../../discord-profiles";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../../../components/ui/select";
+import { optionColorStyle } from "../../../components/option-color";
+import { Field, FieldLabel } from "../../../components/ui/field";
+import {
+  NativeSelect,
+  NativeSelectOption,
+} from "../../../components/ui/native-select";
+import { Card } from "../../../components/ui/card";
+import { Input } from "../../../components/ui/input";
+import { Textarea } from "../../../components/ui/textarea";
+import { Button } from "../../../components/ui/button";
+import { notFound, redirect } from "next/navigation";
+import type { ReactNode } from "react";
+import {
+  activities,
+  activityLabel,
+  activityBody,
+  deadlineDate,
+  configuration,
+  getTicketByReference,
+} from "@threadtracker/core";
+import { actor } from "../../../auth";
+import { DiscordPicker } from "../../../components/discord-picker";
+import { FormDialog } from "../../../components/dialog";
+
+const jstDateTime = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Tokyo",
+  dateStyle: "short",
+  timeStyle: "medium",
+});
+
+function Edit({
+  id,
+  keyName,
+  field,
+  label,
+  children,
+}: {
+  id: string;
+  keyName: string;
+  field?: string;
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <TicketAutosave>
+      <Input type="hidden" name="action" value="update" />
+      <Input type="hidden" name="id" value={id} />
+      <Input type="hidden" name="key" value={keyName} />
+      {field && <Input type="hidden" name="field" value={field} />}
+      <Field>
+        <FieldLabel htmlFor={`edit-${field ?? keyName}`}>{label}</FieldLabel>
+        {children}
+      </Field>
+    </TicketAutosave>
+  );
+}
+
+export default async function Detail({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const user = await actor();
+  if (!user) redirect("/");
+  const { id: reference } = await params;
+  let ticket;
+  try {
+    ticket = getTicketByReference(user, reference);
+  } catch {
+    notFound();
+  }
+  const id = ticket.id;
+  const config = configuration(user, ticket.project);
+  const activity = activities(user, id);
+  const assignees = JSON.parse(ticket.assignees) as string[];
+  const forwardUnavailable =
+    !ticket.channel || !ticket.link
+      ? "外部 Discord への連携が必要です。"
+      : ticket.external !== 1
+        ? "現在の Discord 連携先は内部用です。"
+        : !assignees.includes(user.id)
+          ? "チケットの担当者が転送できます。"
+          : null;
+  const values = JSON.parse(ticket.fields) as Record<
+    string,
+    string | string[] | undefined
+  >;
+  const profiles = await getDiscordProfiles([
+    ticket.reporter,
+    ...assignees,
+    ...activity.map((entry) => entry.actor),
+    ...config.fields
+      .filter((field) => field.kind === "user" || field.kind === "users")
+      .flatMap((field) => values[field.id] ?? []),
+  ]);
+  return (
+    <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
+      <div className="space-y-5">
+        <Card className="gap-0 p-5 space-y-4">
+          <div className="break-all text-xs text-slate-500">{ticket.key}</div>
+          <h1 className="break-words text-3xl font-bold">{ticket.title}</h1>
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            報告者
+            <DiscordAvatar profile={profiles.get(ticket.reporter)!} />
+            {profiles.get(ticket.reporter)?.name}
+          </div>
+          <div className="whitespace-pre-wrap break-words">
+            {ticket.description || "説明なし"}
+          </div>
+          <FormDialog title="タイトル・説明を編集">
+            <form className="grid gap-4" action="/api/tracker" method="post">
+              <Input type="hidden" name="action" value="edit-ticket-text" />
+              <Input type="hidden" name="id" value={id} />
+              <Field>
+                <FieldLabel htmlFor="edit-title">タイトル</FieldLabel>
+                <Input
+                  id="edit-title"
+                  name="title"
+                  defaultValue={ticket.title}
+                  maxLength={256}
+                  required
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="edit-description">説明</FieldLabel>
+                <Textarea
+                  id="edit-description"
+                  name="description"
+                  defaultValue={ticket.description}
+                />
+              </Field>
+              <Button type="submit">保存</Button>
+            </form>
+          </FormDialog>
+        </Card>
+        <Card className="gap-0 p-5 space-y-4">
+          <h2 className="text-lg font-semibold">コメントと履歴</h2>
+          <form action="/api/tracker" method="post" className="grid gap-2">
+            {ticket.external === 0 && ticket.channel && ticket.link && (
+              <p className="text-xs text-muted-foreground">
+                ここで投稿したコメントは内部用の Discord
+                連携先にも送信されます。
+              </p>
+            )}
+            <Input type="hidden" name="action" value="comment" />
+            <Input type="hidden" name="id" value={id} />
+            <Field>
+              <FieldLabel htmlFor="comment-body">内部コメント</FieldLabel>
+              <Textarea
+                id="comment-body"
+                name="body"
+                placeholder="内部コメントを書く"
+                aria-label="内部コメント"
+                maxLength={2000}
+                required
+              />
+            </Field>
+            <Button type="submit" className="justify-self-start">
+              コメントを追加
+            </Button>
+          </form>
+          {activity.map((entry) => (
+            <article
+              className="space-y-2 border-t border-slate-100 pt-3"
+              key={entry.id}
+            >
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <DiscordAvatar profile={profiles.get(entry.actor)!} />
+                <span>
+                  {activityLabel(entry.kind)} ·{" "}
+                  {profiles.get(entry.actor)?.name} ·{" "}
+                  {jstDateTime.format(
+                    new Date(entry.created.replace(" ", "T") + "Z"),
+                  )}{" "}
+                  JST
+                </span>
+              </div>
+              <p className="whitespace-pre-wrap break-words">
+                {activityBody(entry.kind, entry.body)}
+              </p>
+              {entry.kind === "コメント" &&
+                (forwardUnavailable ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button type="button" size="sm" variant="outline" disabled>
+                      外部に転送
+                    </Button>
+                    <p className="text-xs text-muted-foreground">
+                      {forwardUnavailable}
+                    </p>
+                  </div>
+                ) : (
+                  <FormDialog title="外部に転送">
+                    <form
+                      action="/api/tracker"
+                      method="post"
+                      className="grid gap-2"
+                    >
+                      <Input type="hidden" name="action" value="forward" />
+                      <Input type="hidden" name="id" value={id} />
+                      <Input type="hidden" name="activity" value={entry.id} />
+                      <Input
+                        type="hidden"
+                        name="link"
+                        value={ticket.link ?? undefined}
+                      />
+                      <Input type="hidden" name="body" value={entry.body} />
+                      <a
+                        href={`https://discord.com/channels/${ticket.channel_guild}/${ticket.channel}`}
+                      >
+                        転送先を Discord で確認
+                      </a>
+                      <p className="whitespace-pre-wrap break-words">
+                        {entry.body}
+                      </p>
+                      <Button type="submit">確認して転送する</Button>
+                    </form>
+                  </FormDialog>
+                ))}
+            </article>
+          ))}
+        </Card>
+      </div>
+      <Card className="gap-0 p-5 space-y-4">
+        <h2 className="font-semibold">チケットの項目</h2>
+        {(["status", "priority"] as const).map((key) => (
+          <Edit
+            key={key}
+            id={id}
+            keyName={key}
+            label={key === "status" ? "ステータス" : "優先度"}
+          >
+            <Select name="value" defaultValue={ticket[key]}>
+              <SelectTrigger id={`edit-${key}`} className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {config.options
+                  .filter((option) => option.kind === key)
+                  .map((option) => (
+                    <SelectItem key={option.id} value={option.id}>
+                      <span
+                        className="rounded-sm px-2 py-0.5"
+                        style={optionColorStyle(option.color)}
+                      >
+                        {option.name}
+                      </span>
+                    </SelectItem>
+                  ))}
+              </SelectContent>
+            </Select>
+          </Edit>
+        ))}
+        <Edit id={id} keyName="type" label="タイプ">
+          <TicketTypeSelect
+            id="edit-type"
+            name="value"
+            defaultValue={ticket.type}
+          />
+        </Edit>
+        <Edit id={id} keyName="assignees" label="担当者">
+          <DiscordPicker
+            id="edit-assignees"
+            project={ticket.project}
+            kind="user"
+            initial={assignees}
+            profiles={assignees.map((id) => profiles.get(id)!)}
+            multiple
+          />
+        </Edit>
+        <Edit id={id} keyName="due" label="期限（JST）">
+          <Input
+            id="edit-due"
+            type="text"
+            placeholder="YYYY-MM-DD"
+            pattern={String.raw`[0-9]{4}-[0-9]{2}-[0-9]{2}`}
+            maxLength={10}
+            title="年-月-日（YYYY-MM-DD）"
+            name="value"
+            defaultValue={ticket.due ? deadlineDate(ticket.due) : undefined}
+          />
+        </Edit>
+        <Edit id={id} keyName="milestone" label="マイルストーン">
+          <NativeSelect
+            id="edit-milestone"
+            name="value"
+            defaultValue={ticket.milestone ?? ""}
+          >
+            <NativeSelectOption value="">未設定</NativeSelectOption>
+            {config.milestones.map((item) => (
+              <NativeSelectOption key={item.id} value={item.id}>
+                {item.name}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </Edit>
+        {config.fields.map((field) => {
+          const value = values[field.id];
+          const choices = JSON.parse(field.choices) as string[];
+          return (
+            <Edit
+              key={field.id}
+              id={id}
+              keyName="fields"
+              field={field.id}
+              label={field.name}
+            >
+              {field.kind === "choice" || field.kind === "choices" ? (
+                <>
+                  {field.kind === "choices" && (
+                    <Input type="hidden" name="multiple" value="1" />
+                  )}
+                  <NativeSelect
+                    id={`edit-${field.id}`}
+                    name="value"
+                    multiple={field.kind === "choices"}
+                    defaultValue={value ?? (field.kind === "choices" ? [] : "")}
+                  >
+                    {field.kind === "choice" && (
+                      <NativeSelectOption value="">未設定</NativeSelectOption>
+                    )}
+                    {choices.map((choice) => (
+                      <NativeSelectOption key={choice}>
+                        {choice}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </>
+              ) : field.kind === "text" ? (
+                <Input
+                  id={`edit-${field.id}`}
+                  name="value"
+                  defaultValue={typeof value === "string" ? value : ""}
+                />
+              ) : (
+                <DiscordPicker
+                  id={`edit-${field.id}`}
+                  project={ticket.project}
+                  kind={field.kind.startsWith("user") ? "user" : "role"}
+                  multiple={field.kind === "users" || field.kind === "roles"}
+                  initial={Array.isArray(value) ? value : value ? [value] : []}
+                  profiles={
+                    Array.isArray(value)
+                      ? value.flatMap((id) => profiles.get(id) ?? [])
+                      : value
+                        ? [profiles.get(value)].filter(
+                            (profile) => profile !== undefined,
+                          )
+                        : []
+                  }
+                />
+              )}
+            </Edit>
+          );
+        })}
+        {ticket.channel && (
+          <a
+            className="text-sm text-blue-700"
+            href={`https://discord.com/channels/${ticket.channel_guild}/${ticket.channel}`}
+          >
+            Discord の連携先
+          </a>
+        )}
+      </Card>
+    </div>
+  );
+}

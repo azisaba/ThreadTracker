@@ -1,0 +1,240 @@
+import { NextRequest, NextResponse } from "next/server";
+import { actor, actorFromToken } from "../../../auth";
+import {
+  activities,
+  addComment,
+  configuration,
+  createField,
+  createProject,
+  createTicket,
+  editTicketText,
+  forwardComment,
+  getTicketByReference,
+  projects,
+  projectAccess,
+  saveDestination,
+  removeDestination,
+  renameProjectPrefix,
+  saveMilestone,
+  saveOption,
+  setTicket,
+  tickets,
+} from "@threadtracker/core";
+
+function bearer(request: NextRequest) {
+  return request.headers.get("authorization")?.match(/^Bearer ([^\s]+)$/i)?.[1];
+}
+
+export async function GET(request: NextRequest) {
+  const token = bearer(request);
+  const user = token ? await actorFromToken(token) : await actor();
+  if (!user) return new Response(null, { status: 401 });
+  const { searchParams } = request.nextUrl;
+  try {
+    const id = searchParams.get("ticket");
+    if (id) {
+      const ticket = getTicketByReference(user, id);
+      return NextResponse.json({
+        ticket,
+        activity: activities(user, ticket.id),
+      });
+    }
+    const project = searchParams.get("project");
+    if (project) return NextResponse.json(configuration(user, project));
+    return NextResponse.json({
+      projects: projects(user),
+      tickets: tickets(user),
+    });
+  } catch {
+    return new Response(null, { status: 404 });
+  }
+}
+
+export async function POST(request: NextRequest) {
+  const origin = request.headers.get("origin");
+  const token = bearer(request);
+  if (!token && origin !== new URL(process.env.APP_URL ?? request.url).origin)
+    return new Response(null, { status: 403 });
+  const user = token ? await actorFromToken(token) : await actor();
+  if (!user) return new Response(null, { status: 401 });
+  const json = request.headers
+    .get("content-type")
+    ?.startsWith("application/json");
+  let input: Record<string, unknown>;
+  try {
+    if (json) {
+      input = await request.json();
+      if (!input || typeof input !== "object" || Array.isArray(input))
+        throw new Error();
+    } else {
+      const form = await request.formData();
+      input = Object.fromEntries(form);
+      if (form.has("multiple")) input.value = form.getAll("value");
+    }
+  } catch {
+    return new Response("無効なリクエストです", { status: 400 });
+  }
+  const value = (key: string) =>
+    typeof input?.[key] === "string" ? (input[key] as string) : "";
+  const project = value("project");
+  const id = value("id");
+  let path = "/tickets";
+  let created: string | undefined;
+  let ticketKey: string | undefined;
+  try {
+    switch (value("action")) {
+      case "project":
+        created = createProject(
+          user,
+          value("name"),
+          value("roles").split(/[ ,]+/).filter(Boolean),
+          value("prefix"),
+        );
+        path = "/projects";
+        break;
+      case "rename-project-prefix":
+        renameProjectPrefix(user, project, value("prefix"));
+        path = "/projects";
+        break;
+      case "destination": {
+        projectAccess(user, project);
+        const token = process.env.DISCORD_BOT_TOKEN;
+        if (!token || !/^\d{17,20}$/.test(id))
+          throw new Error("Discord チャンネルを確認できません");
+        const response = await fetch(
+          `https://discord.com/api/v10/channels/${id}`,
+          {
+            headers: { Authorization: `Bot ${token}` },
+            cache: "no-store",
+          },
+        );
+        if (!response.ok) throw new Error("Discord チャンネルを確認できません");
+        const channel = await response.json();
+        if (typeof channel.guild_id !== "string")
+          throw new Error("サーバー内のチャンネルを指定してください");
+
+        saveDestination(
+          user,
+          project,
+          id,
+          value("external") === "on",
+          value("forum") === "on",
+          channel.guild_id,
+        );
+        path = "/projects";
+        break;
+      }
+      case "remove-destination":
+        removeDestination(user, project, id);
+        path = "/projects";
+        break;
+      case "option":
+        saveOption(user, project, {
+          id,
+          kind: value("kind"),
+          slug: value("slug"),
+          name: value("name"),
+          color: value("color"),
+          rank: Number(value("rank")),
+          done: Number(value("done") === "on"),
+        });
+        path = "/projects";
+        break;
+      case "field":
+        createField(
+          user,
+          project,
+          value("name"),
+          value("kind"),
+          value("choices")
+            .split("\n")
+            .map((item) => item.trim())
+            .filter(Boolean),
+        );
+        path = "/projects";
+        break;
+      case "milestone":
+        saveMilestone(user, project, {
+          id,
+          name: value("name"),
+          due: value("due"),
+          description: value("description"),
+        });
+        path = "/milestones";
+        break;
+      case "ticket":
+        created = createTicket(
+          user,
+          project,
+          value("title"),
+          value("description"),
+          value("type"),
+        );
+        ticketKey = getTicketByReference(user, created).key;
+        path = `/tickets/${ticketKey}`;
+        break;
+      case "edit-ticket-text": {
+        const ticket = getTicketByReference(user, id);
+        editTicketText(user, ticket.id, value("title"), value("description"));
+        path = `/tickets/${ticket.key}`;
+        break;
+      }
+      case "update": {
+        const ticket = getTicketByReference(user, id);
+        const key = value("key");
+        const raw = value("value");
+        const localDue =
+          !json && key === "due" && /^\d{4}-\d{2}-\d{2}$/.test(raw);
+        const fieldValue = localDue ? `${raw}T23:59:59.999+09:00` : raw;
+        setTicket(
+          user,
+          ticket.id,
+          key,
+          Array.isArray(input.value)
+            ? input.value.map((item) => {
+                if (typeof item !== "string") throw new Error("無効な値です");
+                return item;
+              })
+            : fieldValue,
+          value("field"),
+        );
+        path = `/tickets/${ticket.key}`;
+        break;
+      }
+      case "comment": {
+        const ticket = getTicketByReference(user, id);
+        addComment(user, ticket.id, value("body"));
+        path = `/tickets/${ticket.key}`;
+        break;
+      }
+      case "forward": {
+        const ticket = getTicketByReference(user, id);
+        forwardComment(
+          user,
+          ticket.id,
+          Number(value("activity")),
+          value("link"),
+          value("body"),
+        );
+        path = `/tickets/${ticket.key}`;
+        break;
+      }
+      default:
+        return new Response("無効な操作です", { status: 400 });
+    }
+  } catch (error) {
+    const message =
+      error instanceof Error && !("code" in error)
+        ? error.message
+        : "操作に失敗しました";
+    return json
+      ? NextResponse.json({ error: message }, { status: 400 })
+      : new Response(message, { status: 400 });
+  }
+  return json
+    ? NextResponse.json({ ok: true, id: created, key: ticketKey })
+    : NextResponse.redirect(
+        new URL(path, process.env.APP_URL ?? request.url),
+        303,
+      );
+}

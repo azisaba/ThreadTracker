@@ -1,0 +1,926 @@
+import { randomUUID } from "node:crypto";
+import { db, transaction } from "@threadtracker/db";
+export { db };
+
+export type Actor = { id: string; guild: string; roles: string[] };
+export type Project = {
+  id: string;
+  guild: string;
+  name: string;
+  roles: string;
+  prefix: string;
+};
+export type Option = {
+  id: string;
+  project: string;
+  kind: string;
+  slug: string;
+  name: string;
+  rank: number;
+  color: string;
+  done: number;
+};
+export type Destination = {
+  guild: string;
+  id: string;
+  project: string;
+  external: number;
+  forum: number;
+};
+export type Field = { id: string; name: string; kind: string; choices: string };
+export type Ticket = {
+  key: string;
+  id: string;
+  project: string;
+  title: string;
+  description: string;
+  type: string;
+  reporter: string;
+  status: string;
+  priority: string;
+  due: string | null;
+  milestone: string | null;
+  assignees: string;
+  fields: string;
+  channel: string | null;
+  channel_guild: string | null;
+  link: string | null;
+  external: number;
+};
+export type Activity = {
+  id: number;
+  actor: string;
+  kind: string;
+  body: string;
+  created: string;
+};
+export type Milestone = {
+  id: string;
+  name: string;
+  due: string | null;
+  description: string;
+};
+export const fieldKinds = [
+  "text",
+  "choice",
+  "choices",
+  "user",
+  "users",
+  "role",
+  "roles",
+];
+const discordId = /^\d{17,20}$/;
+
+export function discordGuildIds(internalGuild: string) {
+  return [
+    ...new Set([
+      internalGuild,
+      ...(process.env.DISCORD_EXTERNAL_GUILD_IDS ?? "")
+        .split(/[ ,]+/)
+        .filter(Boolean),
+    ]),
+  ];
+}
+
+function requireThat(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+export function projects(actor: Actor) {
+  return (
+    db()
+      .prepare("SELECT * FROM projects WHERE guild = ? ORDER BY name")
+      .all(actor.guild) as Project[]
+  ).filter((project) =>
+    (JSON.parse(project.roles) as string[]).some((role) =>
+      actor.roles.includes(role),
+    ),
+  );
+}
+
+export function projectAccess(actor: Actor, id: string) {
+  const project = projects(actor).find((project) => project.id === id);
+  requireThat(project, "プロジェクトへのアクセス権がありません");
+  return project;
+}
+
+export function canCreateProject(actor: Actor) {
+  return (process.env.PROJECT_CREATOR_ROLE_IDS ?? "")
+    .split(/[ ,]+/)
+    .some((role) => actor.roles.includes(role));
+}
+
+function checkProjectPrefix(prefix: string, project?: string) {
+  requireThat(
+    /^[A-Z][A-Z0-9]{0,11}$/.test(prefix),
+    "接頭辞は英字で始まる12文字以内の英数字にしてください",
+  );
+  const owner = db()
+    .prepare("SELECT project FROM project_prefixes WHERE prefix = ?")
+    .get(prefix);
+  requireThat(
+    !owner || owner.project === project,
+    "この接頭辞はすでに使われています",
+  );
+}
+
+export function renameProjectPrefix(
+  actor: Actor,
+  id: string,
+  requestedPrefix: string,
+) {
+  const prefix = requestedPrefix.trim().toUpperCase();
+  transaction(() => {
+    projectAccess(actor, id);
+    checkProjectPrefix(prefix, id);
+    db()
+      .prepare(
+        "INSERT INTO project_prefixes VALUES (?, ?) ON CONFLICT(prefix) DO NOTHING",
+      )
+      .run(prefix, id);
+    db().prepare("UPDATE projects SET prefix = ? WHERE id = ?").run(prefix, id);
+  });
+}
+
+export function createProject(
+  actor: Actor,
+  name: string,
+  roles: string[],
+  requestedPrefix = "",
+) {
+  requireThat(
+    canCreateProject(actor),
+    "プロジェクトを作成する権限がありません",
+  );
+  requireThat(
+    name.trim() && roles.length && roles.every((role) => discordId.test(role)),
+    "名前と運用ロール ID を指定してください",
+  );
+  return transaction(() => {
+    const id = randomUUID();
+    const prefix =
+      requestedPrefix.trim().toUpperCase() ||
+      `P${id.slice(0, 8).toUpperCase()}`;
+    checkProjectPrefix(prefix);
+    db()
+      .prepare(
+        "INSERT INTO projects(id, guild, name, roles, prefix) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(id, actor.guild, name.trim(), JSON.stringify(roles), prefix);
+    db().prepare("INSERT INTO project_prefixes VALUES (?, ?)").run(prefix, id);
+    const presets = [
+      [
+        "status",
+        [
+          ["open", "オープン"],
+          ["in-progress", "対応中"],
+          ["more-info-needed", "追加情報が必要"],
+          ["confirming-fix", "修正確認待ち"],
+          ["completed", "対応済み"],
+          ["not-planned", "対応なし"],
+        ],
+      ],
+      [
+        "priority",
+        [
+          ["lowest", "最低"],
+          ["low", "低"],
+          ["medium", "中"],
+          ["high", "高"],
+          ["highest", "最高"],
+        ],
+      ],
+    ] as const;
+    const colors = [
+      "#64748b",
+      "#2563eb",
+      "#d97706",
+      "#7c3aed",
+      "#15803d",
+      "#475569",
+    ];
+    for (const [kind, items] of presets) {
+      items.forEach(([slug, label], index) =>
+        db()
+          .prepare("INSERT INTO options VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+          .run(
+            randomUUID(),
+            id,
+            kind,
+            slug,
+            label,
+            index,
+            colors[index],
+            Number(kind === "status" && index >= 4),
+          ),
+      );
+    }
+    return id;
+  });
+}
+
+export function configuration(actor: Actor, project: string) {
+  projectAccess(actor, project);
+  return {
+    options: db()
+      .prepare("SELECT * FROM options WHERE project = ? ORDER BY rank")
+      .all(project) as Option[],
+    milestones: db()
+      .prepare(
+        "SELECT * FROM milestones WHERE project = ? ORDER BY due IS NULL, due, name",
+      )
+      .all(project) as Milestone[],
+    fields: db()
+      .prepare("SELECT * FROM fields WHERE project = ? ORDER BY name")
+      .all(project) as Field[],
+    destinations: db()
+      .prepare("SELECT * FROM destinations WHERE project = ?")
+      .all(project) as Destination[],
+  };
+}
+
+export function saveDestination(
+  actor: Actor,
+  project: string,
+  id: string,
+  external: boolean,
+  forum: boolean,
+  guild = actor.guild,
+) {
+  projectAccess(actor, project);
+  requireThat(
+    discordGuildIds(actor.guild).includes(guild),
+    "対象外の Discord サーバーです",
+  );
+  requireThat(
+    guild === actor.guild || external,
+    "別サーバーの連携先は外部扱いにしてください",
+  );
+  requireThat(discordId.test(id), "Discord チャンネル ID が無効です");
+  db()
+    .prepare(
+      "INSERT INTO destinations(id, project, external, forum, guild) VALUES (?, ?, ?, ?, ?)",
+    )
+    .run(id, project, Number(external), Number(forum), guild);
+}
+
+export function removeDestination(actor: Actor, project: string, id: string) {
+  projectAccess(actor, project);
+  requireThat(discordId.test(id), "Discord チャンネル ID が無効です");
+  db()
+    .prepare("DELETE FROM destinations WHERE project = ? AND id = ?")
+    .run(project, id);
+}
+
+export function destination(channel: string, parent?: string | null) {
+  return (db()
+    .prepare("SELECT * FROM destinations WHERE id = ?")
+    .get(channel) ??
+    (parent
+      ? db().prepare("SELECT * FROM destinations WHERE id = ?").get(parent)
+      : undefined)) as Destination | undefined;
+}
+
+export function saveOption(
+  actor: Actor,
+  project: string,
+  input: Pick<
+    Option,
+    "id" | "kind" | "slug" | "name" | "rank" | "color" | "done"
+  >,
+) {
+  projectAccess(actor, project);
+  requireThat(
+    ["status", "priority"].includes(input.kind) &&
+      input.name.trim() &&
+      /^#[\da-f]{6}$/i.test(input.color) &&
+      Number.isSafeInteger(input.rank),
+    "項目の設定が無効です",
+  );
+  if (input.id) {
+    requireThat(
+      db()
+        .prepare(
+          "UPDATE options SET name=?, rank=?, color=?, done=? WHERE id=? AND project=? AND kind=?",
+        )
+        .run(
+          input.name,
+          input.rank,
+          input.color,
+          Number(Boolean(input.done)),
+          input.id,
+          project,
+          input.kind,
+        ).changes,
+      "項目が見つかりません",
+    );
+    return;
+  }
+  requireThat(/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(input.slug), "slug が無効です");
+  db()
+    .prepare("INSERT INTO options VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(
+      randomUUID(),
+      project,
+      input.kind,
+      input.slug,
+      input.name,
+      input.rank,
+      input.color,
+      Number(Boolean(input.done)),
+    );
+}
+
+const deadlineDateFormat = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Tokyo",
+  dateStyle: "short",
+});
+
+export function deadlineDate(iso: string) {
+  return deadlineDateFormat.format(new Date(iso));
+}
+
+export function activityBody(kind: string, body: string) {
+  if (kind !== "due") return body;
+  return body.replace(
+    /^(-# 期限が「)(\d{4}-\d{2}-\d{2}T[^」]+)(」に変更されました)$/,
+    (original, prefix: string, iso: string, suffix: string) =>
+      Number.isNaN(Date.parse(iso))
+        ? original
+        : prefix + deadlineDate(iso) + suffix,
+  );
+}
+
+export function deadline(value: string) {
+  requireThat(
+    /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(
+      value,
+    ),
+    "日付または UTC オフセット付きの日時を入力してください",
+  );
+  const date = new Date(value.length === 10 ? `${value}T23:59:59.999Z` : value);
+  const day = new Date(value.slice(0, 10));
+  requireThat(
+    !Number.isNaN(date.valueOf()) &&
+      day.toISOString().startsWith(value.slice(0, 10)),
+    "日付が無効です",
+  );
+  return date.toISOString();
+}
+
+export function saveMilestone(actor: Actor, project: string, input: Milestone) {
+  projectAccess(actor, project);
+  requireThat(input.name.trim(), "マイルストーン名を入力してください");
+  const due = input.due ? deadline(input.due) : null;
+  if (input.id) {
+    requireThat(
+      db()
+        .prepare(
+          "UPDATE milestones SET name=?, due=?, description=? WHERE id=? AND project=?",
+        )
+        .run(input.name, due, input.description, input.id, project).changes,
+      "マイルストーンが見つかりません",
+    );
+    return;
+  }
+  db()
+    .prepare("INSERT INTO milestones VALUES (?, ?, ?, ?, ?)")
+    .run(randomUUID(), project, input.name, due, input.description);
+}
+
+export function createField(
+  actor: Actor,
+  project: string,
+  name: string,
+  kind: string,
+  choices: string[],
+) {
+  projectAccess(actor, project);
+  requireThat(
+    name.trim() && fieldKinds.includes(kind),
+    "フィールドの定義が無効です",
+  );
+  requireThat(
+    !["choice", "choices"].includes(kind) || choices.length > 0,
+    "選択肢が必要です",
+  );
+  db()
+    .prepare("INSERT INTO fields VALUES (?, ?, ?, ?, ?)")
+    .run(
+      randomUUID(),
+      project,
+      name,
+      kind,
+      JSON.stringify([...new Set(choices)]),
+    );
+}
+
+const ticketColumns = "t.*, project.prefix || '-' || t.number AS key";
+const ticketSource =
+  "tickets t JOIN projects project ON project.id = t.project";
+
+export function tickets(actor: Actor) {
+  const allowed = projects(actor).map((project) => project.id);
+  if (!allowed.length) return [];
+  return db()
+    .prepare(
+      `SELECT ${ticketColumns}, s.name AS status_name, s.color AS status_color, s.done AS done,
+    p.name AS priority_name, p.color AS priority_color, p.rank AS priority_rank
+    FROM ${ticketSource} JOIN options s ON s.id=t.status JOIN options p ON p.id=t.priority
+    WHERE t.project IN (${allowed.map(() => "?").join(",")}) ORDER BY p.rank DESC, t.created DESC`,
+    )
+    .all(...allowed) as (Ticket & {
+    status_name: string;
+    status_color: string;
+    done: number;
+    priority_name: string;
+    priority_color: string;
+    priority_rank: number;
+  })[];
+}
+
+export function ticketAt(channel: string) {
+  return db()
+    .prepare(`SELECT ${ticketColumns} FROM ${ticketSource} WHERE t.channel = ?`)
+    .get(channel) as Ticket | undefined;
+}
+
+export function getTicket(actor: Actor, id: string) {
+  const ticket = db()
+    .prepare(`SELECT ${ticketColumns} FROM ${ticketSource} WHERE t.id = ?`)
+    .get(id) as Ticket | undefined;
+  requireThat(ticket, "チケットへのアクセス権がありません");
+  projectAccess(actor, ticket.project);
+  return ticket;
+}
+
+export function getTicketByReference(actor: Actor, reference: string) {
+  const match = /^([A-Z][A-Z0-9]{0,11})-([1-9]\d*)$/i.exec(reference.trim());
+  if (!match) return getTicket(actor, reference);
+  const number = Number(match[2]);
+  requireThat(
+    Number.isSafeInteger(number),
+    "チケットへのアクセス権がありません",
+  );
+  const ticket = db()
+    .prepare(
+      `SELECT ${ticketColumns} FROM ${ticketSource} JOIN project_prefixes alias ON alias.project = project.id WHERE alias.prefix = ? AND t.number = ?`,
+    )
+    .get(match[1], number) as Ticket | undefined;
+  requireThat(ticket, "チケットへのアクセス権がありません");
+  projectAccess(actor, ticket.project);
+  return ticket;
+}
+
+function log(
+  ticket: string,
+  actor: string,
+  kind: string,
+  body: string,
+  source: string | null = null,
+) {
+  return db()
+    .prepare(
+      "INSERT OR IGNORE INTO activity(ticket, actor, kind, body, source) VALUES (?, ?, ?, ?, ?)",
+    )
+    .run(ticket, actor, kind, body, source);
+}
+
+function create(
+  project: string,
+  reporter: string,
+  title: string,
+  description: string,
+  type: string,
+  channel: string | null,
+  external: number,
+  channelGuild: string | null = null,
+) {
+  requireThat(
+    title.trim() && title.length <= 256 && ["bug", "task"].includes(type),
+    "タイトルまたはタイプが無効です",
+  );
+  const options = db()
+    .prepare("SELECT * FROM options WHERE project = ?")
+    .all(project) as Option[];
+  const status = options.find(
+    (option) => option.kind === "status" && option.slug === "open",
+  );
+  const priority = options.find(
+    (option) => option.kind === "priority" && option.slug === "medium",
+  );
+  requireThat(status && priority, "初期値が設定されていません");
+  const id = randomUUID();
+  db()
+    .prepare(
+      `INSERT INTO tickets(id, project, title, description, type, reporter, status, priority, channel, source, link, external, channel_guild)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      project,
+      title,
+      description,
+      type,
+      reporter,
+      status.id,
+      priority.id,
+      channel,
+      channel,
+      channel ? randomUUID() : null,
+      external,
+      channelGuild,
+    );
+  log(id, reporter, "起票", "チケットを作成");
+  return id;
+}
+
+export function createTicket(
+  actor: Actor,
+  project: string,
+  title: string,
+  description: string,
+  type: string,
+) {
+  projectAccess(actor, project);
+  return transaction(() =>
+    create(project, actor.id, title, description, type, null, 0),
+  );
+}
+
+export function createForumTicket(
+  parent: string,
+  channel: string,
+  reporter: string,
+  title: string,
+  body: string,
+  guild?: string,
+) {
+  return transaction(() => {
+    const config = destination(parent);
+    if (
+      !config?.forum ||
+      (guild !== undefined && config.guild !== guild) ||
+      db()
+        .prepare("SELECT id FROM tickets WHERE source=? OR channel=?")
+        .get(channel, channel)
+    )
+      return;
+    return create(
+      config.project,
+      reporter,
+      title,
+      body,
+      "bug",
+      channel,
+      config.external,
+      config.guild,
+    );
+  });
+}
+
+export function linkTicket(
+  actor: Actor,
+  id: string,
+  channel: string,
+  parent: string | null,
+  guild = actor.guild,
+) {
+  transaction(() => {
+    const ticket = getTicketByReference(actor, id);
+    const config = destination(channel, parent);
+    requireThat(
+      config &&
+        config.guild === guild &&
+        config.project === ticket.project &&
+        (config.id !== channel || !config.forum),
+      "このプロジェクトの連携先として登録されたチャンネルまたはスレッドで実行してください",
+    );
+    requireThat(
+      !ticket.channel && !ticketAt(channel),
+      "チケットまたは連携先はすでに連携されています",
+    );
+    db()
+      .prepare(
+        "UPDATE tickets SET channel=?, link=?, external=?, channel_guild=? WHERE id=?",
+      )
+      .run(channel, randomUUID(), config.external, guild, ticket.id);
+    log(ticket.id, actor.id, "連携", channel);
+  });
+}
+
+export function unlinkTicket(actor: Actor, id: string, channel: string) {
+  transaction(() => {
+    requireThat(
+      getTicket(actor, id).channel === channel,
+      "連携先が変更されています",
+    );
+    db()
+      .prepare(
+        "UPDATE tickets SET channel=NULL, channel_guild=NULL, link=NULL, external=0 WHERE id=?",
+      )
+      .run(id);
+    log(id, actor.id, "連携解除", channel);
+  });
+}
+
+const publicFields = new Set(["status", "priority"]);
+export function publicSummary(ticket: Ticket) {
+  const options = db()
+    .prepare("SELECT * FROM options WHERE id IN (?, ?)")
+    .all(ticket.status, ticket.priority) as Option[];
+  return {
+    status: options.find((option) => option.kind === "status")?.name ?? "—",
+    priority: options.find((option) => option.kind === "priority")?.name ?? "—",
+  };
+}
+
+function canNotify(external: number, kind: string) {
+  return (
+    kind !== "description" &&
+    (!external || kind === "転送" || publicFields.has(kind))
+  );
+}
+
+function enqueue(ticket: Ticket, actor: string, kind: string, body: string) {
+  if (!ticket.channel || !ticket.link || !canNotify(ticket.external, kind))
+    return;
+  db()
+    .prepare(
+      "INSERT INTO outbox(ticket, link, channel, external, body, actor, kind) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .run(
+      ticket.id,
+      ticket.link,
+      ticket.channel,
+      ticket.external,
+      body,
+      actor,
+      kind,
+    );
+}
+
+const activityLabels = new Map(
+  Object.entries({
+    status: "ステータス",
+    priority: "優先度",
+    assignees: "担当者",
+    due: "期限",
+    milestone: "マイルストーン",
+    fields: "カスタムフィールド",
+    title: "タイトル",
+    description: "説明",
+    type: "タイプ",
+  }),
+);
+
+export function activityLabel(kind: string) {
+  return activityLabels.get(kind) ?? kind;
+}
+
+function updateTicketField(
+  actor: Actor,
+  id: string,
+  key: string,
+  input: string | string[],
+  fieldId?: string,
+  channel?: string,
+  expectedLink?: string | null,
+) {
+  const ticket = getTicket(actor, id);
+  requireThat(
+    (!channel || ticket.channel === channel) &&
+      (expectedLink === undefined || ticket.link === expectedLink),
+    "連携先が変更されています",
+  );
+  requireThat(
+    typeof input === "string" || key === "fields",
+    "更新値が無効です",
+  );
+  let value = typeof input === "string" ? input : "";
+  let display = value;
+  if (publicFields.has(key)) {
+    const option = db()
+      .prepare(
+        "SELECT * FROM options WHERE project=? AND kind=? AND (id=? OR slug=?)",
+      )
+      .get(ticket.project, key, value, value) as Option | undefined;
+    requireThat(option, "項目が見つかりません");
+    value = option.id;
+    display = option.name;
+  }
+  if (key === "fields") {
+    const field = configuration(actor, ticket.project).fields.find(
+      (field) => field.id === fieldId,
+    );
+    requireThat(field, "カスタムフィールドが見つかりません");
+    const multiple = ["choices", "users", "roles"].includes(field.kind);
+    requireThat(
+      multiple || typeof input === "string",
+      "単一の値を指定してください",
+    );
+    const values = multiple
+      ? typeof input === "string"
+        ? input
+            .split(",")
+            .map((item) => item.trim())
+            .filter(Boolean)
+        : input
+      : [value];
+    const choices = JSON.parse(field.choices) as string[];
+    requireThat(
+      values.every(
+        (item) =>
+          !item ||
+          field.kind === "text" ||
+          (["choice", "choices"].includes(field.kind)
+            ? choices.includes(item)
+            : discordId.test(item)),
+      ),
+      "選択値が無効です",
+    );
+    const current = JSON.parse(ticket.fields) as Record<
+      string,
+      string | string[]
+    >;
+    current[field.id] = multiple ? [...new Set(values)] : value;
+    display = `${field.name} → ${multiple ? values.join(", ") : value}`;
+    value = JSON.stringify(current);
+  }
+  if (key === "assignees") {
+    const ids = value.split(/[ ,]+/).filter(Boolean);
+    requireThat(
+      ids.every((id) => discordId.test(id)),
+      "ユーザー ID が無効です",
+    );
+    value = JSON.stringify([...new Set(ids)]);
+  }
+  if (key === "due" && value) {
+    value = deadline(value);
+    display = deadlineDate(value);
+  }
+  if (key === "milestone" && value) {
+    const milestone = configuration(actor, ticket.project).milestones.find(
+      (item) => item.id === value,
+    );
+    requireThat(milestone, "マイルストーンが見つかりません");
+    display = milestone.name;
+  }
+  requireThat(
+    [
+      "status",
+      "priority",
+      "fields",
+      "assignees",
+      "due",
+      "milestone",
+      "title",
+      "description",
+      "type",
+    ].includes(key),
+    "更新項目が無効です",
+  );
+  requireThat(
+    key !== "title" || (value.trim() && value.length <= 256),
+    "タイトルが無効です",
+  );
+  requireThat(
+    key !== "type" || ["bug", "task"].includes(value),
+    "タイプが無効です",
+  );
+  const stored = !value && ["due", "milestone"].includes(key) ? null : value;
+  if (ticket[key as keyof Ticket] === stored) return;
+  db().prepare(`UPDATE tickets SET ${key}=? WHERE id=?`).run(stored, id);
+  const label = activityLabel(key);
+  const body = `-# ${label}が「${display || "未設定"}」に変更されました`;
+  log(id, actor.id, key, body);
+  enqueue(ticket, actor.id, key, body);
+}
+
+export function setTicket(...args: Parameters<typeof updateTicketField>) {
+  transaction(() => updateTicketField(...args));
+}
+
+export function editTicketText(
+  actor: Actor,
+  id: string,
+  title: string,
+  description: string,
+) {
+  transaction(() => {
+    updateTicketField(actor, id, "title", title);
+    updateTicketField(actor, id, "description", description);
+  });
+}
+
+export function activities(actor: Actor, id: string) {
+  getTicket(actor, id);
+  return db()
+    .prepare("SELECT * FROM activity WHERE ticket=? ORDER BY id DESC")
+    .all(id) as Activity[];
+}
+
+export function addComment(actor: Actor, id: string, body: string) {
+  requireThat(
+    body.trim() && body.length <= 2000,
+    "コメントは 1〜2000 文字で入力してください",
+  );
+  transaction(() => {
+    const ticket = getTicket(actor, id);
+    log(id, actor.id, "コメント", body);
+    enqueue(ticket, actor.id, "コメント", body);
+  });
+}
+
+export function ingestMessage(
+  channel: string,
+  id: string,
+  author: string,
+  body: string,
+) {
+  transaction(() => {
+    const ticket = ticketAt(channel);
+    if (!ticket || ticket.external || !body.trim()) return;
+    log(ticket.id, author, "コメント", body, id);
+  });
+}
+
+export function forwardComment(
+  actor: Actor,
+  id: string,
+  activity: number,
+  link: string,
+  body: string,
+) {
+  transaction(() => {
+    const ticket = getTicket(actor, id);
+    requireThat(
+      ticket.external &&
+        ticket.channel &&
+        ticket.link === link &&
+        JSON.parse(ticket.assignees).includes(actor.id),
+      "転送先または担当者が変更されています",
+    );
+    const comment = activities(actor, id).find(
+      (item) => item.id === activity && item.kind === "コメント",
+    );
+    requireThat(
+      comment && comment.body === body && body.length <= 2000,
+      "転送するコメントが無効です",
+    );
+    enqueue(ticket, actor.id, "転送", body);
+  });
+}
+
+export type Pending = {
+  id: number;
+  ticket: string;
+  link: string;
+  channel: string;
+  external: number;
+  kind: string;
+  body: string;
+  actor: string;
+  attempts: number;
+};
+export function pending() {
+  return db()
+    .prepare(
+      `SELECT queued.* FROM outbox queued
+    WHERE queued.sent IS NULL AND queued.retry_at <= ?
+      AND NOT EXISTS (SELECT 1 FROM outbox earlier WHERE earlier.link=queued.link AND earlier.sent IS NULL AND earlier.id<queued.id)
+    ORDER BY queued.id LIMIT 20`,
+    )
+    .all(Date.now()) as Pending[];
+}
+
+export function activeNotification(item: Pending) {
+  const ticket = ticketAt(item.channel);
+  return (
+    ticket?.id === item.ticket &&
+    ticket.link === item.link &&
+    ticket.external === item.external &&
+    canNotify(item.external, item.kind)
+  );
+}
+
+export function completeNotification(item: Pending, delivered: boolean) {
+  transaction(() => {
+    const updated = db()
+      .prepare(
+        "UPDATE outbox SET sent=CURRENT_TIMESTAMP WHERE id=? AND sent IS NULL",
+      )
+      .run(item.id);
+    if (updated.changes && delivered && item.kind === "転送")
+      log(item.ticket, item.actor, "外部転送", item.body);
+  });
+}
+
+export function retryNotification(item: Pending) {
+  db()
+    .prepare("UPDATE outbox SET attempts=attempts+1, retry_at=? WHERE id=?")
+    .run(
+      Date.now() + Math.min(300_000, 1000 * 2 ** Math.min(item.attempts, 8)),
+      item.id,
+    );
+}
