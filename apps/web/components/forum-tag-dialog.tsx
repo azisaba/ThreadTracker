@@ -92,25 +92,42 @@ export function ForumTagDialog({
       {!settings && !error && <p role="status">タグを読み込み中…</p>}
       {settings && (
         <form onSubmit={save} className="grid gap-3">
-          {options.map((option) => (
-            <label className="grid gap-1 text-sm" key={option.id}>
-              {option.kind === "status" ? "ステータス" : "優先度"} ·{" "}
-              {option.name}
-              <NativeSelect
-                name={`tag:${option.id}`}
-                defaultValue={
-                  settings.mappings.find(({ id }) => id === option.id)?.tag ??
-                  ""
-                }
-              >
-                <NativeSelectOption value="">連携しない</NativeSelectOption>
-                {settings.tags.map(({ id, name }) => (
-                  <NativeSelectOption key={id} value={id}>
-                    {name}
-                  </NativeSelectOption>
+          {(
+            [
+              ["status", "ステータス"],
+              ["priority", "優先度"],
+            ] as const
+          ).map(([kind, heading]) => (
+            <section
+              key={kind}
+              aria-label={heading}
+              className="grid gap-3 border-border [&+section]:border-t [&+section]:pt-3"
+            >
+              <h3 className="text-sm font-semibold">{heading}</h3>
+              {options
+                .filter((option) => option.kind === kind)
+                .map((option) => (
+                  <label className="grid gap-1 text-sm" key={option.id}>
+                    {option.name}
+                    <NativeSelect
+                      name={`tag:${option.id}`}
+                      defaultValue={
+                        settings.mappings.find(({ id }) => id === option.id)
+                          ?.tag ?? ""
+                      }
+                    >
+                      <NativeSelectOption value="">
+                        連携しない
+                      </NativeSelectOption>
+                      {settings.tags.map(({ id, name }) => (
+                        <NativeSelectOption key={id} value={id}>
+                          {name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </label>
                 ))}
-              </NativeSelect>
-            </label>
+            </section>
           ))}
           <CheckboxField name="resync">
             既存の連携スレッドにも反映

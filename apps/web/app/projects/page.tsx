@@ -289,45 +289,47 @@ export default async function Projects() {
                         </TableCell>
                         <TableCell>{channel.forum ? "はい" : "—"}</TableCell>
                         <TableCell>
-                          {Boolean(channel.forum) && (
-                            <ForumTagDialog
-                              project={project.id}
-                              forum={channel.id}
-                              options={config.options.map(
-                                ({ id, kind, name }) => ({ id, kind, name }),
-                              )}
-                            />
-                          )}
-                          <FormDialog title="連携先を削除">
-                            <form
-                              className="grid gap-3"
-                              action="/api/tracker"
-                              method="post"
-                            >
-                              <Input
-                                type="hidden"
-                                name="action"
-                                value="remove-destination"
+                          <div className="flex flex-wrap items-center gap-2">
+                            {Boolean(channel.forum) && (
+                              <ForumTagDialog
+                                project={project.id}
+                                forum={channel.id}
+                                options={config.options.map(
+                                  ({ id, kind, name }) => ({ id, kind, name }),
+                                )}
                               />
-                              <Input
-                                type="hidden"
-                                name="project"
-                                value={project.id}
-                              />
-                              <Input
-                                type="hidden"
-                                name="id"
-                                value={channel.id}
-                              />
-                              <p>
-                                チャンネル {channel.id}{" "}
-                                の登録を削除します。この連携先からの自動起票や、新規チケットの紐づけが停止します。既存チケットの紐づけは維持されます。
-                              </p>
-                              <Button type="submit" variant="destructive">
-                                削除する
-                              </Button>
-                            </form>
-                          </FormDialog>
+                            )}
+                            <FormDialog title="連携先を削除">
+                              <form
+                                className="grid gap-3"
+                                action="/api/tracker"
+                                method="post"
+                              >
+                                <Input
+                                  type="hidden"
+                                  name="action"
+                                  value="remove-destination"
+                                />
+                                <Input
+                                  type="hidden"
+                                  name="project"
+                                  value={project.id}
+                                />
+                                <Input
+                                  type="hidden"
+                                  name="id"
+                                  value={channel.id}
+                                />
+                                <p>
+                                  チャンネル {channel.id}{" "}
+                                  の登録を削除します。この連携先からの自動起票や、新規チケットの紐づけが停止します。既存チケットの紐づけは維持されます。
+                                </p>
+                                <Button type="submit" variant="destructive">
+                                  削除する
+                                </Button>
+                              </form>
+                            </FormDialog>
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))}
