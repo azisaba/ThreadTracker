@@ -417,6 +417,21 @@ export default async function Detail({
                 (アプリで開く)
               </a>
             )}
+            <FormDialog title="Discord の連携を解除">
+              <form action="/api/tracker" method="post" className="grid gap-3">
+                <input type="hidden" name="action" value="unlink-ticket" />
+                <input type="hidden" name="id" value={id} />
+                <input type="hidden" name="channel" value={ticket.channel} />
+                <input type="hidden" name="link" value={ticket.link ?? ""} />
+                <p>
+                  このチケットと Discord の連携を解除します。チケットと Discord
+                  の投稿は残ります。
+                </p>
+                <Button type="submit" variant="destructive">
+                  連携を解除する
+                </Button>
+              </form>
+            </FormDialog>
           </div>
         )}
       </Card>

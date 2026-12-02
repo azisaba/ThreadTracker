@@ -23,6 +23,7 @@ import {
   saveMilestone,
   saveOption,
   setTicket,
+  unlinkTicket,
   tickets,
   updateProjectRoles,
 } from "@threadtracker/core";
@@ -268,6 +269,17 @@ export async function POST(request: NextRequest) {
             value("runAt"),
           );
         }
+        path = `/tickets/${ticket.key}`;
+        break;
+      }
+      case "unlink-ticket": {
+        const ticket = await getTicketByReference(user, id);
+        await unlinkTicket(
+          user,
+          ticket.id,
+          value("channel"),
+          value("link") || null,
+        );
         path = `/tickets/${ticket.key}`;
         break;
       }

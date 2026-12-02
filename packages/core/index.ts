@@ -845,10 +845,17 @@ export async function linkTicket(
   });
 }
 
-export async function unlinkTicket(actor: Actor, id: string, channel: string) {
+export async function unlinkTicket(
+  actor: Actor,
+  id: string,
+  channel: string,
+  expectedLink?: string | null,
+) {
   await transaction(async () => {
+    const ticket = await getTicket(actor, id);
     requireThat(
-      (await getTicket(actor, id)).channel === channel,
+      ticket.channel === channel &&
+        (expectedLink === undefined || ticket.link === expectedLink),
       "連携先が変更されています",
     );
     db()
