@@ -10,12 +10,7 @@ import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
 import { Button } from "../../components/ui/button";
 import { redirect } from "next/navigation";
-import {
-  configuration,
-  deadlineDate,
-  projects,
-  tickets,
-} from "@threadtracker/core";
+import { deadlineDate, ticketListData } from "@threadtracker/core";
 import { actor } from "../../auth";
 import { FormDialog } from "../../components/dialog";
 import { TicketTable } from "../../components/ticket-table";
@@ -31,10 +26,15 @@ export default async function Tickets({
   const activeOnly =
     filter.active === "1" ||
     (filter.active === undefined && filter.filters !== "1");
-  const allowed = await projects(user);
+  const {
+    allowed,
+    rows: candidates,
+    milestones,
+    options,
+  } = await ticketListData(user, filter.project);
   const query = (filter.q ?? "").toString().toLowerCase();
   const now = new Date().toISOString();
-  const rows = (await tickets(user)).filter(
+  const rows = candidates.filter(
     (item) =>
       (!filter.project || item.project === filter.project) &&
       (!filter.milestone || item.milestone === filter.milestone) &&
@@ -47,28 +47,10 @@ export default async function Tickets({
           text.toLowerCase().includes(query),
         )),
   );
-  const configuredProjects = await Promise.all(
-    allowed
-      .filter((project) => !filter.project || project.id === filter.project)
-      .map(async (project) => ({
-        project,
-        config: await configuration(user, project.id),
-      })),
-  );
-  const milestones = configuredProjects.flatMap(({ project, config }) =>
-    config.milestones.map((item) => ({ ...item, project: project.name })),
-  );
-  const projectOptions = Object.fromEntries(
-    configuredProjects.map(({ project, config }) => [
-      project.id,
-      config.options.map(({ id, kind, name, color }) => ({
-        id,
-        kind,
-        name,
-        color,
-      })),
-    ]),
-  );
+  const projectNames = new Map(allowed.map(({ id, name }) => [id, name]));
+  const projectOptions: Record<string, (typeof options)[number][]> = {};
+  for (const option of options)
+    (projectOptions[option.project] ??= []).push(option);
   return (
     <>
       <div className="mb-5 flex items-center justify-between">
@@ -172,7 +154,7 @@ export default async function Tickets({
                 </NativeSelectOption>
                 {milestones.map((item) => (
                   <NativeSelectOption key={item.id} value={item.id}>
-                    {item.project} / {item.name}
+                    {projectNames.get(item.project)} / {item.name}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>

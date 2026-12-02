@@ -23,13 +23,10 @@ import { Button } from "../../../components/ui/button";
 import { notFound, redirect } from "next/navigation";
 import { Suspense, type ComponentProps, type ReactNode } from "react";
 import {
-  activities,
   activityLabel,
   activityBody,
   deadlineDate,
-  deadlineReminders,
-  configuration,
-  getTicketByReference,
+  ticketDetail,
 } from "@threadtracker/core";
 import { actor } from "../../../auth";
 import { DiscordPicker } from "../../../components/discord-picker";
@@ -109,18 +106,10 @@ export default async function Detail({
   const user = await actor();
   if (!user) redirect("/");
   const { id: reference } = await params;
-  let ticket;
-  try {
-    ticket = await getTicketByReference(user, reference);
-  } catch {
-    notFound();
-  }
+  const detail = await ticketDetail(user, reference);
+  if (!detail) notFound();
+  const { ticket, config, activity, reminders } = detail;
   const id = ticket.id;
-  const [config, activity, reminders] = await Promise.all([
-    configuration(user, ticket.project),
-    activities(user, id),
-    ticket.due ? deadlineReminders(user, id) : [],
-  ]);
   const assignees = JSON.parse(ticket.assignees) as string[];
   const forwardUnavailable =
     !ticket.channel || !ticket.link

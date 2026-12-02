@@ -270,6 +270,10 @@ export async function projectsWithMilestones(actor: Actor) {
 
 export async function configuration(actor: Actor, project: string) {
   await projectAccess(actor, project);
+  return configurationForProject(project);
+}
+
+async function configurationForProject(project: string) {
   const [options, milestones, fields, destinations] = await Promise.all([
     db()
       .prepare("SELECT * FROM options WHERE project = ? ORDER BY rank")
@@ -571,7 +575,34 @@ const ticketSource =
   "tickets t JOIN projects project ON project.id = t.project";
 
 export async function tickets(actor: Actor) {
-  const allowed = (await projects(actor)).map((project) => project.id);
+  return ticketsForProjects(
+    (await projects(actor)).map((project) => project.id),
+  );
+}
+
+export async function ticketListData(actor: Actor, selectedProject?: string) {
+  const allowed = await projects(actor);
+  const ids = allowed
+    .filter(({ id }) => !selectedProject || id === selectedProject)
+    .map(({ id }) => id);
+  const [rows, milestones, options] = await Promise.all([
+    ticketsForProjects(ids),
+    milestonesForProjects(ids),
+    ids.length
+      ? (db()
+          .prepare(
+            `SELECT project, id, kind, name, color FROM options
+          WHERE project IN (SELECT value FROM json_each(?)) ORDER BY rank`,
+          )
+          .all(JSON.stringify(ids)) as Promise<
+          Pick<Option, "project" | "id" | "kind" | "name" | "color">[]
+        >)
+      : [],
+  ]);
+  return { allowed, rows, milestones, options };
+}
+
+async function ticketsForProjects(allowed: string[]) {
   if (!allowed.length) return [];
   return (await db()
     .prepare(
@@ -1049,6 +1080,10 @@ type DeadlineReminder = { id: number; run_at: number };
 
 export async function deadlineReminders(actor: Actor, id: string) {
   await getTicket(actor, id);
+  return remindersForTicket(id);
+}
+
+async function remindersForTicket(id: string) {
   return (await db()
     .prepare(
       `SELECT id, run_at FROM deadline_reminders
@@ -1134,9 +1169,24 @@ export async function editTicketText(
 
 export async function activities(actor: Actor, id: string) {
   await getTicket(actor, id);
+  return activityForTicket(id);
+}
+
+async function activityForTicket(id: string) {
   return (await db()
     .prepare("SELECT * FROM activity WHERE ticket=? ORDER BY id DESC")
     .all(id)) as Activity[];
+}
+
+export async function ticketDetail(actor: Actor, reference: string) {
+  const ticket = await getTicketByReference(actor, reference).catch(() => null);
+  if (!ticket) return null;
+  const [config, activity, reminders] = await Promise.all([
+    configurationForProject(ticket.project),
+    activityForTicket(ticket.id),
+    ticket.due ? remindersForTicket(ticket.id) : [],
+  ]);
+  return { ticket, config, activity, reminders };
 }
 
 export async function addComment(actor: Actor, id: string, body: string) {
