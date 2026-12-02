@@ -616,6 +616,67 @@ export async function ticketListData(actor: Actor, selectedProject?: string) {
   return { allowed, rows, milestones, options, fields };
 }
 
+export async function filteredTicketList(
+  actor: Actor,
+  projectQuery: string,
+  fieldName: string,
+  fieldValue: string,
+) {
+  const { allowed, rows, fields } = await ticketListData(actor);
+  const query = projectQuery.trim().toLowerCase();
+  const byPrefix = allowed.find(({ prefix }) => prefix.toLowerCase() === query);
+  const matching = byPrefix
+    ? [byPrefix]
+    : allowed.filter(({ name }) => name.toLowerCase() === query);
+  requireThat(
+    !query || matching.length === 1,
+    "プロジェクトを特定できません。チケット番号の接頭辞を入力してください。",
+  );
+  const project = query ? matching[0].id : undefined;
+  const name = fieldName.trim().toLowerCase();
+  const value = fieldValue.trim().toLowerCase();
+  requireThat(name || !value, "カスタムフィールド名を入力してください。");
+  const selectedFields = new Map(
+    fields
+      .filter(
+        (field) =>
+          (!project || field.project === project) &&
+          field.name.toLowerCase() === name,
+      )
+      .map((field) => [field.project, field]),
+  );
+  requireThat(
+    !name || selectedFields.size,
+    "閲覧できるプロジェクトに指定のカスタムフィールドが見つかりません。",
+  );
+  return rows
+    .filter((row) => {
+      if (project && row.project !== project) return false;
+      if (!name) return true;
+      const field = selectedFields.get(row.project);
+      if (!field) return false;
+      const stored = (
+        JSON.parse(row.fields) as Record<string, string | string[]>
+      )[field.id];
+      return [stored ?? []].flat().some((entry) => {
+        if (!entry.trim()) return false;
+        const candidate = entry.toLowerCase();
+        return (
+          !value ||
+          (field.kind === "text"
+            ? candidate.includes(value)
+            : candidate === value)
+        );
+      });
+    })
+    .map(({ id, key, title, status_name }) => ({
+      id,
+      key,
+      title,
+      status: status_name,
+    }));
+}
+
 async function ticketsForProjects(allowed: string[]) {
   if (!allowed.length) return [];
   return (await db()

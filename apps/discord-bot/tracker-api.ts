@@ -40,6 +40,7 @@ function remote<K extends keyof typeof core>(operation: K) {
 export const activeNotification = remote("activeNotification");
 export const completeNotification = remote("completeNotification");
 export const configuration = remote("configuration");
+export const filteredTicketList = remote("filteredTicketList");
 export const createForumTicket = remote("createForumTicket");
 export const createLinkedTicket = remote("createLinkedTicket");
 export const newTicketProjects = remote("newTicketProjects");

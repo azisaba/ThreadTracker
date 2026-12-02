@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
   ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  escapeMarkdown,
   ComponentType,
   UserSelectMenuBuilder,
   ChannelType,
@@ -33,6 +36,7 @@ import {
   activeNotification,
   completeNotification,
   configuration,
+  filteredTicketList,
   createForumTicket,
   forumTagPlan,
   forumTagSyncError,
@@ -263,13 +267,23 @@ async function deliver() {
   }
 }
 
+const ticketListCommand = new SlashCommandBuilder()
+  .setName("ticket-list")
+  .setDescription("チケットを一覧し、カスタムフィールドで絞り込む");
+
 client.once(Events.ClientReady, async (ready) => {
   try {
     const definitions = commands.map((command) => command.toJSON());
     await Promise.allSettled(
       [...allowedGuilds].map(async (id) => {
         try {
-          await (await ready.guilds.fetch(id)).commands.set(definitions);
+          await (
+            await ready.guilds.fetch(id)
+          ).commands.set(
+            id === guildId
+              ? [...definitions, ticketListCommand.toJSON()]
+              : definitions,
+          );
         } catch (error) {
           console.error("Discord command registration failed", id, error);
         }
@@ -489,6 +503,136 @@ async function actorForInteraction(
   };
 }
 
+async function showTicketList(
+  interaction: ChatInputCommandInteraction,
+  internalGuild: string,
+) {
+  if (interaction.guildId !== internalGuild)
+    throw new Error("このコマンドは内部 Discord サーバーでのみ使えます。");
+
+  const customId = `ticket-list:${randomUUID()}`;
+  const modal = new ModalBuilder()
+    .setCustomId(customId)
+    .setTitle("チケット一覧");
+  for (const [id, label, placeholder] of [
+    [
+      "project",
+      "プロジェクト（任意）",
+      "プロジェクト名またはチケット番号の接頭辞",
+    ],
+    ["field", "カスタムフィールド名（任意）", "例：分類"],
+    [
+      "value",
+      "フィールドの値（任意）",
+      "選択肢名・ユーザー／ロールID・テキスト。空欄なら値があるもの",
+    ],
+  ]) {
+    modal.addLabelComponents(
+      new LabelBuilder()
+        .setLabel(label)
+        .setTextInputComponent(
+          new TextInputBuilder()
+            .setCustomId(id)
+            .setStyle(TextInputStyle.Short)
+            .setPlaceholder(placeholder)
+            .setRequired(false),
+        ),
+    );
+  }
+  const submitted = interaction
+    .awaitModalSubmit({
+      time: 5 * 60_000,
+      filter: (entry) =>
+        entry.customId === customId &&
+        entry.user.id === interaction.user.id &&
+        entry.guildId === internalGuild &&
+        entry.channelId === interaction.channelId,
+    })
+    .catch(() => null);
+  await interaction.showModal(modal);
+  const form = await submitted;
+  if (!form) return;
+  await form.deferReply({ flags: MessageFlags.Ephemeral });
+  try {
+    const actor = await actorForInteraction(form, internalGuild);
+    const rows = await filteredTicketList(
+      actor,
+      form.fields.getTextInputValue("project") ?? "",
+      form.fields.getTextInputValue("field") ?? "",
+      form.fields.getTextInputValue("value") ?? "",
+    );
+    if (!rows.length) {
+      await form.editReply("条件に一致するチケットはありません。");
+      return;
+    }
+    const pageSize = 8;
+    const pages = Math.ceil(rows.length / pageSize);
+    let page = 0;
+    const render = (navigation: boolean) => ({
+      embeds: [
+        {
+          title: "チケット一覧",
+          description: rows
+            .slice(page * pageSize, (page + 1) * pageSize)
+            .map(
+              ({ id, key, title, status }) =>
+                `[${key}](<${new URL(`/tickets/${id}`, process.env.APP_URL).href}>) ${escapeMarkdown(title.replace(/\s+/g, " ").slice(0, 120))} · ${escapeMarkdown(status.replace(/\s+/g, " ").slice(0, 60))}`,
+            )
+            .join("\n"),
+          footer: { text: `${rows.length} 件 · ${page + 1} / ${pages}` },
+        },
+      ],
+      components:
+        navigation && pages > 1
+          ? [
+              new ActionRowBuilder<ButtonBuilder>().addComponents(
+                new ButtonBuilder()
+                  .setCustomId("ticket-list-prev")
+                  .setLabel("前へ")
+                  .setStyle(ButtonStyle.Secondary)
+                  .setDisabled(page === 0),
+                new ButtonBuilder()
+                  .setCustomId("ticket-list-next")
+                  .setLabel("次へ")
+                  .setStyle(ButtonStyle.Secondary)
+                  .setDisabled(page + 1 === pages),
+              ),
+            ]
+          : [],
+      allowedMentions: noMentions,
+    });
+    const message = await form.editReply(render(true));
+    if (pages === 1) return;
+    const collector = message.createMessageComponentCollector({
+      componentType: ComponentType.Button,
+      filter: (entry) =>
+        entry.user.id === actor.id && entry.guildId === internalGuild,
+      time: 5 * 60_000,
+    });
+    collector.on("collect", (entry) => {
+      page = Math.max(
+        0,
+        Math.min(
+          pages - 1,
+          page + (entry.customId === "ticket-list-next" ? 1 : -1),
+        ),
+      );
+      void entry.update(render(true)).catch(console.error);
+    });
+    collector.once("end", () => {
+      void form.editReply({ components: [] }).catch(console.error);
+    });
+  } catch (error) {
+    await form.editReply({
+      content:
+        error instanceof Error && !("code" in error)
+          ? error.message
+          : "一覧の取得に失敗しました。",
+      allowedMentions: noMentions,
+    });
+  }
+}
+
 async function showNewTicket(
   interaction: ChatInputCommandInteraction,
   internalGuild: string,
@@ -660,6 +804,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
           .slice(0, 25)
           .map(({ id, name }) => ({ name: name.slice(0, 100), value: id })),
       );
+      return;
+    }
+    if (interaction.isChatInputCommand() && name === "ticket-list") {
+      await showTicketList(interaction, guildId);
       return;
     }
     if (interaction.isChatInputCommand() && name === "new-ticket") {

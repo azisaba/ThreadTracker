@@ -6,6 +6,7 @@ const operations = {
   activeNotification: core.activeNotification,
   completeNotification: core.completeNotification,
   configuration: core.configuration,
+  filteredTicketList: core.filteredTicketList,
   createForumTicket: core.createForumTicket,
   createLinkedTicket: core.createLinkedTicket,
   newTicketProjects: core.newTicketProjects,
