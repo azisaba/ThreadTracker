@@ -1,3 +1,4 @@
+import { DeadlineReminders } from "../../../components/deadline-reminders";
 import { TicketTypeSelect } from "../../../components/ticket-type-select";
 import { TicketAutosave } from "../../../components/ticket-autosave";
 import { DiscordAvatar } from "../../../components/discord-avatar";
@@ -26,6 +27,7 @@ import {
   activityLabel,
   activityBody,
   deadlineDate,
+  deadlineReminders,
   configuration,
   getTicketByReference,
 } from "@threadtracker/core";
@@ -82,7 +84,10 @@ export default async function Detail({
   }
   const id = ticket.id;
   const config = await configuration(user, ticket.project);
-  const activity = await activities(user, id);
+  const [activity, reminders] = await Promise.all([
+    activities(user, id),
+    ticket.due ? deadlineReminders(user, id) : [],
+  ]);
   const assignees = JSON.parse(ticket.assignees) as string[];
   const forwardUnavailable =
     !ticket.channel || !ticket.link
@@ -290,6 +295,7 @@ export default async function Detail({
             defaultValue={ticket.due ? deadlineDate(ticket.due) : undefined}
           />
         </Edit>
+        {ticket.due && <DeadlineReminders ticket={id} reminders={reminders} />}
         <Edit id={id} keyName="milestone" label="マイルストーン">
           <NativeSelect
             id="edit-milestone"
@@ -364,12 +370,22 @@ export default async function Detail({
           );
         })}
         {ticket.channel && (
-          <a
-            className="text-sm text-blue-700"
-            href={`https://discord.com/channels/${ticket.channel_guild}/${ticket.channel}`}
-          >
-            Discord の連携先
-          </a>
+          <div className="flex flex-wrap items-center gap-x-2 text-sm">
+            <a
+              className="text-blue-700"
+              href={`https://discord.com/channels/${ticket.channel_guild}/${ticket.channel}`}
+            >
+              Discord の連携先
+            </a>
+            {ticket.channel_guild && (
+              <a
+                className="text-blue-700 hover:underline"
+                href={`discord://-/channels/${ticket.channel_guild}/${ticket.channel}`}
+              >
+                (アプリで開く)
+              </a>
+            )}
+          </div>
         )}
       </Card>
     </div>

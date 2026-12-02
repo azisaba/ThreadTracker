@@ -939,7 +939,9 @@ async function updateTicketField(
     value = JSON.stringify([...new Set(ids)]);
   }
   if (key === "due" && value) {
-    value = deadline(value);
+    value = deadline(
+      value.length === 10 ? `${value}T23:59:59.999+09:00` : value,
+    );
     display = deadlineDate(value);
   }
   if (key === "milestone" && value) {
@@ -975,9 +977,119 @@ async function updateTicketField(
   const stored = !value && ["due", "milestone"].includes(key) ? null : value;
   if (ticket[key as keyof Ticket] === stored) return;
   db().prepare(`UPDATE tickets SET ${key}=? WHERE id=?`).queue(stored, id);
+  if (key === "due") scheduleDefaultDeadlineReminders(ticket, stored);
   const body = `-# ${label}が「${display || "未設定"}」に変更されました`;
   log(id, actor.id, key, body);
   enqueue(ticket, actor.id, key, body);
+}
+
+function scheduleDefaultDeadlineReminders(ticket: Ticket, due: string | null) {
+  if (!due) {
+    db()
+      .prepare(
+        "DELETE FROM deadline_reminders WHERE ticket = ? AND sent IS NULL",
+      )
+      .queue(ticket.id);
+    return;
+  }
+
+  // 09:00 JST is midnight UTC on the same calendar date.
+  const morning = Date.parse(`${deadlineDate(due)}T00:00:00Z`);
+  const now = Date.now();
+  if (!ticket.due) {
+    db()
+      .prepare(
+        `INSERT INTO deadline_reminders(ticket, run_at, scheduled_at, default_days)
+      VALUES (?, ?, ?, 3), (?, ?, ?, 1)`,
+      )
+      .queue(
+        ticket.id,
+        morning - 3 * 86400000,
+        now,
+        ticket.id,
+        morning - 86400000,
+        now,
+      );
+  } else {
+    db()
+      .prepare(
+        `UPDATE deadline_reminders
+      SET run_at = ? - default_days * 86400000, scheduled_at = ?, attempts = 0, retry_at = 0
+      WHERE ticket = ? AND sent IS NULL AND default_days IS NOT NULL`,
+      )
+      .queue(morning, now, ticket.id);
+  }
+}
+
+type DeadlineReminder = { id: number; run_at: number };
+
+export async function deadlineReminders(actor: Actor, id: string) {
+  await getTicket(actor, id);
+  return (await db()
+    .prepare(
+      `SELECT id, run_at FROM deadline_reminders
+      WHERE ticket = ? AND sent IS NULL AND run_at > scheduled_at ORDER BY run_at, id`,
+    )
+    .all(id)) as DeadlineReminder[];
+}
+
+export async function saveDeadlineReminder(
+  actor: Actor,
+  id: string,
+  reminder: number | null,
+  localTime: string,
+) {
+  const runAt = Date.parse(`${localTime}:00+09:00`);
+  requireThat(
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(localTime) &&
+      Number.isFinite(runAt) &&
+      new Date(runAt + 9 * 3600000).toISOString().slice(0, 16) === localTime,
+    "通知日時を正しく入力してください",
+  );
+  await transaction(async () => {
+    requireThat(
+      (await getTicket(actor, id)).due,
+      "先にチケットの期限を設定してください",
+    );
+    const now = Date.now();
+    requireThat(runAt > now, "未来の通知日時を指定してください");
+    if (reminder === null) {
+      db()
+        .prepare(
+          "INSERT INTO deadline_reminders(ticket, run_at, scheduled_at) VALUES (?, ?, ?)",
+        )
+        .queue(id, runAt, now);
+    } else {
+      const current = await db()
+        .prepare(
+          "SELECT run_at FROM deadline_reminders WHERE id = ? AND ticket = ? AND sent IS NULL",
+        )
+        .get(reminder, id);
+      requireThat(current, "変更できる通知が見つかりません");
+      if (current.run_at === runAt) return;
+      db()
+        .prepare(
+          `UPDATE deadline_reminders SET run_at = ?, scheduled_at = ?,
+        default_days = NULL, attempts = 0, retry_at = 0 WHERE id = ? AND ticket = ? AND sent IS NULL`,
+        )
+        .queue(runAt, now, reminder, id);
+    }
+  });
+}
+
+export async function deleteDeadlineReminder(
+  actor: Actor,
+  id: string,
+  reminder: number,
+) {
+  await transaction(async () => {
+    await getTicket(actor, id);
+    db()
+      .prepare(
+        "DELETE FROM deadline_reminders WHERE id = ? AND ticket = ? AND sent IS NULL",
+      )
+      .queue(reminder, id);
+  });
 }
 
 export async function setTicket(...args: Parameters<typeof updateTicketField>) {
@@ -1065,20 +1177,53 @@ export type Pending = {
   body: string;
   actor: string;
   attempts: number;
+  reminder_at?: number | null;
 };
 export async function pending() {
   return (await db()
     .prepare(
-      `SELECT queued.* FROM outbox queued
-    WHERE queued.sent IS NULL AND queued.retry_at <= ?
-      AND NOT EXISTS (SELECT 1 FROM outbox earlier WHERE earlier.link=queued.link AND earlier.sent IS NULL AND earlier.id<queued.id)
-    ORDER BY queued.id LIMIT 20`,
+      `SELECT * FROM (
+        SELECT queued.id, queued.ticket, queued.link, queued.channel, queued.external,
+          queued.kind, queued.body, queued.actor, queued.attempts, NULL AS reminder_at
+        FROM outbox queued
+        WHERE queued.sent IS NULL AND queued.retry_at <= ?1
+          AND NOT EXISTS (SELECT 1 FROM outbox earlier WHERE earlier.link=queued.link AND earlier.sent IS NULL AND earlier.id<queued.id)
+        UNION ALL
+        SELECT -r.id, t.id, t.link, t.channel, t.external, '期限リマインダー',
+          '🔔 ' || p.prefix || '-' || t.number || '「' || t.title || '」の期限は ' || date(t.due, '+9 hours') || '（JST）です。',
+          t.reporter, r.attempts, r.run_at
+        FROM deadline_reminders r
+        JOIN tickets t ON t.id = r.ticket
+        JOIN projects p ON p.id = t.project
+        JOIN options status ON status.id = t.status
+        WHERE r.sent IS NULL AND r.run_at > r.scheduled_at AND r.run_at <= ?1 AND r.retry_at <= ?1
+          AND t.due IS NOT NULL AND t.channel IS NOT NULL AND t.link IS NOT NULL AND t.external = 0 AND status.done = 0
+      ) ORDER BY reminder_at IS NULL, reminder_at, id LIMIT 20`,
     )
     .all(Date.now())) as Pending[];
 }
 
 export async function activeNotification(item: Pending) {
   const ticket = await ticketAt(item.channel);
+  if (item.reminder_at != null) {
+    if (
+      ticket?.id !== item.ticket ||
+      ticket.link !== item.link ||
+      ticket.external ||
+      !ticket.due
+    )
+      return false;
+    return Boolean(
+      await db()
+        .prepare(
+          `SELECT r.id FROM deadline_reminders r
+      JOIN tickets t ON t.id = r.ticket JOIN options status ON status.id = t.status
+      WHERE r.id = ? AND r.run_at = ? AND r.sent IS NULL AND r.run_at > r.scheduled_at
+        AND t.link = ? AND t.external = 0 AND t.due IS NOT NULL AND status.done = 0`,
+        )
+        .get(-item.id, item.reminder_at, item.link),
+    );
+  }
   return (
     ticket?.id === item.ticket &&
     ticket.link === item.link &&
@@ -1088,6 +1233,16 @@ export async function activeNotification(item: Pending) {
 }
 
 export async function completeNotification(item: Pending, delivered: boolean) {
+  if (item.reminder_at != null) {
+    if (delivered) {
+      await db()
+        .prepare(
+          "UPDATE deadline_reminders SET sent = CURRENT_TIMESTAMP WHERE id = ? AND run_at = ? AND sent IS NULL",
+        )
+        .run(-item.id, item.reminder_at);
+    }
+    return;
+  }
   await transaction(async () => {
     if (delivered && item.kind === "転送") {
       db()
@@ -1106,10 +1261,18 @@ export async function completeNotification(item: Pending, delivered: boolean) {
 }
 
 export async function retryNotification(item: Pending) {
+  const next =
+    Date.now() + Math.min(300_000, 1000 * 2 ** Math.min(item.attempts, 8));
+  if (item.reminder_at != null) {
+    await db()
+      .prepare(
+        `UPDATE deadline_reminders SET attempts = attempts + 1, retry_at = ?
+      WHERE id = ? AND run_at = ? AND sent IS NULL`,
+      )
+      .run(next, -item.id, item.reminder_at);
+    return;
+  }
   await db()
     .prepare("UPDATE outbox SET attempts=attempts+1, retry_at=? WHERE id=?")
-    .run(
-      Date.now() + Math.min(300_000, 1000 * 2 ** Math.min(item.attempts, 8)),
-      item.id,
-    );
+    .run(next, item.id);
 }

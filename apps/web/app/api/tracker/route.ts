@@ -8,6 +8,8 @@ import {
   createField,
   createProject,
   createTicket,
+  deleteDeadlineReminder,
+  saveDeadlineReminder,
   editTicketText,
   FieldConfirmationRequired,
   forwardComment,
@@ -242,6 +244,30 @@ export async function POST(request: NextRequest) {
             : fieldValue,
           value("field"),
         );
+        path = `/tickets/${ticket.key}`;
+        break;
+      }
+      case "save-deadline-reminder":
+      case "delete-deadline-reminder": {
+        const ticket = await getTicketByReference(user, id);
+        const reminder = value("reminder");
+        const reminderId = reminder ? Number(reminder) : null;
+        if (
+          reminderId !== null &&
+          (!Number.isSafeInteger(reminderId) || reminderId <= 0)
+        )
+          throw new Error("通知 ID が無効です");
+        if (value("action") === "delete-deadline-reminder") {
+          if (reminderId === null) throw new Error("通知 ID が必要です");
+          await deleteDeadlineReminder(user, ticket.id, reminderId);
+        } else {
+          await saveDeadlineReminder(
+            user,
+            ticket.id,
+            reminderId,
+            value("runAt"),
+          );
+        }
         path = `/tickets/${ticket.key}`;
         break;
       }
