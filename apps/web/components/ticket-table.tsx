@@ -10,8 +10,17 @@ import {
 } from "ag-grid-community";
 import { AgGridReact, type CustomCellRendererProps } from "ag-grid-react";
 import Link from "next/link";
-import { useCallback, useMemo, useRef, useState, useTransition } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import { useRouter } from "next/navigation";
+import { DiscordAvatar } from "./discord-avatar";
+import type { DiscordProfile } from "../discord-profiles";
 import { Button } from "./ui/button";
 import {
   editableFields,
@@ -148,13 +157,35 @@ export function TicketTable({
   rows,
   sortByDue,
   options,
+  assigneeProfiles,
 }: {
   rows: Row[];
   sortByDue: boolean;
   options: ProjectOptions;
+  assigneeProfiles: Promise<Map<string, DiscordProfile>>;
 }) {
   const router = useRouter();
   const grid = useRef<AgGridReact<Row>>(null);
+  const [profiles, setProfiles] = useState(
+    () => new Map<string, DiscordProfile>(),
+  );
+  useEffect(() => {
+    let current = true;
+    void assigneeProfiles.then(
+      (next) => {
+        if (current) setProfiles(next);
+      },
+      () => {
+        if (current) setProfiles(new Map());
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [assigneeProfiles]);
+  useEffect(() => {
+    grid.current?.api?.refreshClientSideRowModel("filter");
+  }, [profiles]);
   const saving = useRef(false);
   const [busy, setBusy] = useState(false);
   const [refreshing, startTransition] = useTransition();
@@ -226,6 +257,10 @@ export function TicketTable({
   );
 
   const columns = useMemo<ColDef<Row>[]>(() => {
+    const assigneesForRow = (row?: Row) =>
+      (JSON.parse(row?.assignees ?? "[]") as string[]).map(
+        (id) => profiles.get(id) ?? { id, name: "Discord ユーザー" },
+      );
     const edit = (field: EditField): ColDef<Row> => ({
       editable: () => !saving.current && !refreshing,
       cellEditor: TicketGridCellEditor,
@@ -309,9 +344,28 @@ export function TicketTable({
         headerName: "担当者",
         width: 193,
         valueGetter: ({ data }) =>
-          (JSON.parse(data?.assignees ?? "[]") as string[]).join(", ") ||
-          "未設定",
+          assigneesForRow(data)
+            .map(({ name }) => name)
+            .join("、") || "未設定",
         tooltipValueGetter: ({ value }) => value,
+        cellRenderer: ({ data }: CustomCellRendererProps<Row>) => {
+          const assignees = assigneesForRow(data);
+          return assignees.length ? (
+            <div className="flex h-full items-center gap-2 overflow-hidden">
+              {assignees.map((profile) => (
+                <span
+                  key={profile.id}
+                  className="inline-flex min-w-0 items-center gap-1"
+                >
+                  <DiscordAvatar profile={profile} />
+                  <span className="truncate">{profile.name}</span>
+                </span>
+              ))}
+            </div>
+          ) : (
+            "未設定"
+          );
+        },
       },
       {
         ...edit("type"),
@@ -350,7 +404,7 @@ export function TicketTable({
         tooltipField: "description",
       },
     ];
-  }, [options, refreshing, save, sortByDue]);
+  }, [options, profiles, refreshing, save, sortByDue]);
 
   return (
     <section aria-label="チケット一覧" className="min-w-0">

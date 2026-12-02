@@ -11,6 +11,7 @@ import { Textarea } from "../../components/ui/textarea";
 import { Button } from "../../components/ui/button";
 import { redirect } from "next/navigation";
 import { deadlineDate, ticketListData } from "@threadtracker/core";
+import { getDiscordProfiles } from "../../discord-profiles";
 import { actor } from "../../auth";
 import { FormDialog } from "../../components/dialog";
 import { TicketTable } from "../../components/ticket-table";
@@ -187,6 +188,9 @@ export default async function Tickets({
         </form>
       </Card>
       <TicketTable
+        assigneeProfiles={getDiscordProfiles(
+          rows.flatMap(({ assignees }) => JSON.parse(assignees) as string[]),
+        )}
         options={projectOptions}
         sortByDue={filter.sort === "due"}
         rows={rows.map((item) => ({
