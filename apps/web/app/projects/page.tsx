@@ -1,3 +1,4 @@
+import { ForumTagDialog } from "../../components/forum-tag-dialog";
 import { Plus } from "lucide-react";
 import { optionColorStyle } from "../../components/option-color";
 import { Field, FieldGroup, FieldLabel } from "../../components/ui/field";
@@ -288,6 +289,15 @@ export default async function Projects() {
                         </TableCell>
                         <TableCell>{channel.forum ? "はい" : "—"}</TableCell>
                         <TableCell>
+                          {Boolean(channel.forum) && (
+                            <ForumTagDialog
+                              project={project.id}
+                              forum={channel.id}
+                              options={config.options.map(
+                                ({ id, kind, name }) => ({ id, kind, name }),
+                              )}
+                            />
+                          )}
                           <FormDialog title="連携先を削除">
                             <form
                               className="grid gap-3"

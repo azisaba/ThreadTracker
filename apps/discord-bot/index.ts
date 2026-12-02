@@ -5,6 +5,7 @@ import {
   UserSelectMenuBuilder,
   ChannelType,
   Client,
+  DiscordAPIError,
   Events,
   GatewayIntentBits,
   MessageFlags,
@@ -17,6 +18,7 @@ import {
   type AutocompleteInteraction,
   type ChatInputCommandInteraction,
   type ModalSubmitInteraction,
+  type AnyThreadChannel,
 } from "discord.js";
 import {
   activityBody,
@@ -32,8 +34,12 @@ import {
   completeNotification,
   configuration,
   createForumTicket,
+  forumTagPlan,
+  forumTagSyncError,
+  ingestForumTags,
   createLinkedTicket,
-  newTicketProject,
+  newTicketProjects,
+  createTicket,
   destination,
   getTicket,
   ingestMessage,
@@ -86,7 +92,13 @@ const commands = [
   ),
   new SlashCommandBuilder()
     .setName("new-ticket")
-    .setDescription("この場所からチケットを起票する"),
+    .setDescription("チケットを起票する")
+    .addStringOption((option) =>
+      option
+        .setName("project")
+        .setDescription("起票先のプロジェクト")
+        .setAutocomplete(true),
+    ),
   new SlashCommandBuilder().setName("summary").setDescription("チケットの概要"),
   new SlashCommandBuilder()
     .setName("unlink-ticket")
@@ -120,6 +132,58 @@ const commands = [
 ];
 
 const noMentions = { parse: [] as [] };
+const expectedTags = new Map<string, string>();
+const tagIntake = new Map<string, Promise<void>>();
+const tagSignature = (tags: readonly string[]) => [...tags].sort().join(",");
+
+async function syncForumTags(
+  channel: AnyThreadChannel,
+  item: Awaited<ReturnType<typeof pending>>[number],
+) {
+  await tagIntake.get(channel.id);
+  const forum =
+    channel.parentId && (await client.channels.fetch(channel.parentId));
+  if (!forum || forum.type !== ChannelType.GuildForum) return;
+  const plan = await forumTagPlan(
+    channel.id,
+    forum.id,
+    channel.guildId,
+    item.link,
+    item.body,
+  );
+  if (!plan?.managed.length) return;
+  const tags = [
+    ...channel.appliedTags.filter((tag) => !plan.managed.includes(tag)),
+    ...plan.desired,
+  ];
+  if (tagSignature(tags) === tagSignature(channel.appliedTags)) return;
+  if (
+    tags.length > 5 ||
+    plan.desired.some(
+      (tag) => !forum.availableTags.some(({ id }) => id === tag),
+    )
+  ) {
+    await forumTagSyncError(
+      item,
+      "タグ上限を超えるか、割り当て済みタグが削除されています。",
+    );
+    return;
+  }
+  const expected = tagSignature(tags);
+  expectedTags.set(channel.id, expected);
+  setTimeout(() => {
+    if (expectedTags.get(channel.id) === expected)
+      expectedTags.delete(channel.id);
+  }, 30_000).unref();
+  try {
+    await channel.setAppliedTags(tags, "ThreadTracker のタグ同期");
+  } catch (error) {
+    if (expectedTags.get(channel.id) === expected)
+      expectedTags.delete(channel.id);
+    throw error;
+  }
+}
+
 let sending = false;
 async function deliver() {
   if (sending) return;
@@ -127,7 +191,9 @@ async function deliver() {
   try {
     for (const item of await pending()) {
       try {
-        const channel = await client.channels.fetch(item.channel);
+        const channel = await client.channels.fetch(item.channel, {
+          force: item.kind === "フォーラムタグ同期",
+        });
         const targetGuild = (await ticketAt(item.channel))?.channel_guild;
         if (
           !targetGuild ||
@@ -135,6 +201,11 @@ async function deliver() {
           !(await activeNotification(item))
         ) {
           await completeNotification(item, false);
+          continue;
+        }
+        if (item.kind === "フォーラムタグ同期") {
+          if (channel?.isThread()) await syncForumTags(channel, item);
+          await completeNotification(item, true);
           continue;
         }
         if (!channel?.isSendable()) throw new Error("Channel is not sendable");
@@ -172,7 +243,19 @@ async function deliver() {
         await completeNotification(item, true);
       } catch (error) {
         console.error("Delivery failed", item.id, error);
-        await retryNotification(item);
+        const tagSync = item.kind === "フォーラムタグ同期";
+        const permanent =
+          tagSync &&
+          error instanceof DiscordAPIError &&
+          [400, 403, 404].includes(error.status);
+        if (tagSync && (item.attempts === 0 || permanent)) {
+          await forumTagSyncError(
+            item,
+            "Discord のフォーラムタグを更新できませんでした。Bot の権限とタグ設定を確認してください。",
+          );
+        }
+        if (permanent) await completeNotification(item, false);
+        else await retryNotification(item);
       }
     }
   } finally {
@@ -215,10 +298,41 @@ client.on(Events.ThreadCreate, async (thread, newlyCreated) => {
         thread.name,
         starter.content,
         thread.guild.id,
+        thread.appliedTags,
       );
   } catch (error) {
     console.error("Forum intake failed", thread.id, error);
   }
+});
+
+client.on(Events.ThreadUpdate, async (before, after) => {
+  const forum = after.parentId;
+  if (!forum || !allowedGuilds.has(after.guildId)) return;
+  const signature = tagSignature(after.appliedTags);
+  if (expectedTags.get(after.id) === signature) {
+    expectedTags.delete(after.id);
+    return;
+  }
+  if (tagSignature(before.appliedTags) === signature) return;
+  const previousTags = [...before.appliedTags];
+  const currentTags = [...after.appliedTags];
+  const intake = (tagIntake.get(after.id) ?? Promise.resolve())
+    .then(async () => {
+      await ingestForumTags(
+        after.id,
+        forum,
+        after.guildId,
+        previousTags,
+        currentTags,
+        client.user!.id,
+      );
+    })
+    .catch((error) =>
+      console.error("Forum tag intake failed", after.id, error),
+    );
+  tagIntake.set(after.id, intake);
+  await intake;
+  if (tagIntake.get(after.id) === intake) tagIntake.delete(after.id);
 });
 
 client.on(Events.MessageCreate, async (message) => {
@@ -244,6 +358,7 @@ client.on(Events.MessageCreate, async (message) => {
           channel.name,
           message.content,
           message.guildId,
+          channel.appliedTags,
         );
         return;
       }
@@ -378,18 +493,35 @@ async function showNewTicket(
   )
     throw new Error("テキストチャンネルかスレッドで実行してください");
   const parent = channel.isThread() ? channel.parentId : null;
-  const project = await newTicketProject(actor, channel.id, parent, guild);
+  const { choices, linkProject } = await newTicketProjects(
+    actor,
+    channel.id,
+    parent,
+    guild,
+  );
+  if (!choices.length) throw new Error("起票できるプロジェクトがありません");
+  const selectedId = interaction.options.getString("project");
+  const selected = selectedId
+    ? choices.find(({ id }) => id === selectedId)
+    : choices[0];
+  if (!selected) throw new Error("起票できるプロジェクトを選んでください");
+  const visibleChoices = [
+    selected,
+    ...choices.filter(({ id }) => id !== selected.id),
+  ].slice(0, 25);
   const customId = `new-ticket:${randomUUID()}`;
   const modal = new ModalBuilder()
     .setCustomId(customId)
     .setTitle("チケットを起票")
     .addLabelComponents(
       new LabelBuilder().setLabel("プロジェクト").setStringSelectMenuComponent(
-        new StringSelectMenuBuilder().setCustomId("project").addOptions({
-          label: project.name.slice(0, 100),
-          value: project.id,
-          default: true,
-        }),
+        new StringSelectMenuBuilder().setCustomId("project").addOptions(
+          visibleChoices.map(({ id, name }, index) => ({
+            label: name.slice(0, 100),
+            value: id,
+            default: index === 0,
+          })),
+        ),
       ),
       new LabelBuilder().setLabel("タイプ").setStringSelectMenuComponent(
         new StringSelectMenuBuilder().setCustomId("type").addOptions(
@@ -430,25 +562,48 @@ async function showNewTicket(
         entry.channelId === channel.id,
     })
     .catch(() => null);
-  await interaction.showModal(modal);
+  const payload = modal.toJSON();
+  // discord.js 14.28 lacks a builder for Discord's native Checkbox.
+  const linkField = {
+    type: ComponentType.Label,
+    label: "チャンネルに紐づける",
+    description:
+      "連携先のプロジェクトを選ぶと紐づけできます。未連携で起票する場合はチェックを外してください。",
+    component: {
+      type: 23,
+      custom_id: "link-channel",
+      default: selected.id === linkProject,
+    },
+  } as const;
+  await interaction.showModal({
+    ...payload,
+    components: [...payload.components, linkField] as typeof payload.components,
+  });
   const form = await submitted;
   if (!form) return;
 
   await form.deferReply({ flags: MessageFlags.Ephemeral });
   try {
     const currentActor = await actorForInteraction(form, internalGuild);
-    const id = await createLinkedTicket(
-      currentActor,
-      channel.id,
-      parent,
-      guild,
-      {
-        project: form.fields.getStringSelectValues("project")[0],
-        type: form.fields.getStringSelectValues("type")[0],
-        title: form.fields.getTextInputValue("title"),
-        description: form.fields.getTextInputValue("description"),
-      },
-    );
+    const link = form.fields.getField("link-channel");
+    const checked = "value" in link ? link.value : undefined;
+    if (typeof checked !== "boolean")
+      throw new Error("連携の選択を確認できません");
+    const project = form.fields.getStringSelectValues("project")[0];
+    const title = form.fields.getTextInputValue("title");
+    const description = form.fields.getTextInputValue("description");
+    const type = form.fields.getStringSelectValues("type")[0];
+    const id = checked
+      ? await createLinkedTicket(currentActor, channel.id, parent, guild, {
+          project,
+          title,
+          description,
+          type,
+          tags: channel.isThread()
+            ? (await channel.fetch(true)).appliedTags
+            : [],
+        })
+      : await createTicket(currentActor, project, title, description, type);
     const url = new URL(`/tickets/${id}`, process.env.APP_URL);
     await form.editReply({
       content: `チケットを起票しました。 <${url.href}>`,
@@ -476,6 +631,24 @@ client.on(Events.InteractionCreate, async (interaction) => {
     )
       throw new Error("対象のサーバー内で実行してください");
     const name = interaction.commandName;
+    if (interaction.isAutocomplete() && name === "new-ticket") {
+      const actor = await actorForInteraction(interaction, guildId);
+      const current = interaction.channel;
+      const { choices } = await newTicketProjects(
+        actor,
+        interaction.channelId,
+        current?.isThread() ? current.parentId : null,
+        interaction.guildId,
+      );
+      const query = interaction.options.getFocused().toLowerCase();
+      await interaction.respond(
+        choices
+          .filter(({ name }) => name.toLowerCase().includes(query))
+          .slice(0, 25)
+          .map(({ id, name }) => ({ name: name.slice(0, 100), value: id })),
+      );
+      return;
+    }
     if (interaction.isChatInputCommand() && name === "new-ticket") {
       await showNewTicket(interaction, guildId, interaction.guildId);
       return;

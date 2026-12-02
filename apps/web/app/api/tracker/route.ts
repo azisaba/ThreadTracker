@@ -13,6 +13,8 @@ import {
   editTicketText,
   FieldConfirmationRequired,
   forwardComment,
+  forumTagSettings,
+  saveForumTags,
   getTicketByReference,
   projects,
   projectAccess,
@@ -32,6 +34,29 @@ function bearer(request: NextRequest) {
   return request.headers.get("authorization")?.match(/^Bearer ([^\s]+)$/i)?.[1];
 }
 
+async function availableForumTags(forum: string, guild: string) {
+  const token = process.env.DISCORD_BOT_TOKEN;
+  if (!token || !/^\d{17,20}$/.test(forum))
+    throw new Error("フォーラムタグを取得できません");
+  const response = await fetch(
+    `https://discord.com/api/v10/channels/${forum}`,
+    {
+      headers: { Authorization: `Bot ${token}` },
+      cache: "no-store",
+    },
+  );
+  if (!response.ok)
+    throw new Error("Discord からフォーラムタグを取得できません");
+  const channel = await response.json();
+  if (
+    channel.type !== 15 ||
+    channel.guild_id !== guild ||
+    !Array.isArray(channel.available_tags)
+  )
+    throw new Error("指定された連携先は Discord フォーラムではありません");
+  return channel.available_tags as { id: string; name: string }[];
+}
+
 export async function GET(request: NextRequest) {
   const token = bearer(request);
   const user = token ? await actorFromToken(token) : await actor();
@@ -47,6 +72,14 @@ export async function GET(request: NextRequest) {
       });
     }
     const project = searchParams.get("project");
+    const forum = searchParams.get("forum");
+    if (project && forum) {
+      const { guild, mappings } = await forumTagSettings(user, project, forum);
+      return NextResponse.json({
+        mappings,
+        tags: await availableForumTags(forum, guild),
+      });
+    }
     if (project) return NextResponse.json(await configuration(user, project));
     return NextResponse.json({
       projects: await projects(user),
@@ -142,6 +175,21 @@ export async function POST(request: NextRequest) {
           value("forum") === "on",
           channel.guild_id,
         );
+        path = "/projects";
+        break;
+      }
+      case "forum-tags": {
+        const { guild } = await forumTagSettings(user, project, id);
+        const tags = await availableForumTags(id, guild);
+        const mappings = Object.entries(input)
+          .filter(
+            ([key, tag]) =>
+              key.startsWith("tag:") && typeof tag === "string" && tag,
+          )
+          .map(([key, tag]) => ({ id: key.slice(4), tag: tag as string }));
+        if (mappings.some(({ tag }) => !tags.some((entry) => entry.id === tag)))
+          throw new Error("利用できないフォーラムタグが指定されています");
+        await saveForumTags(user, project, id, mappings, input.resync === true);
         path = "/projects";
         break;
       }

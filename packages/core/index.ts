@@ -674,6 +674,198 @@ export const ticketTypes: ReadonlyMap<string, string> = new Map([
   ["proposal", "提案"],
 ]);
 
+type ForumTagMapping = {
+  id: string;
+  name: string;
+  kind: "status" | "priority";
+  tag: string;
+};
+const tagKinds = ["status", "priority"] as const;
+const tagSyncKind = "フォーラムタグ同期";
+
+async function forumMappings(forum: string) {
+  return (await db()
+    .prepare(
+      `SELECT o.id, o.name, o.kind, m.tag
+    FROM forum_tag_mappings m JOIN options o ON o.id = m.option_id
+    WHERE m.forum = ?`,
+    )
+    .all(forum)) as ForumTagMapping[];
+}
+
+export async function forumTagSettings(
+  actor: Actor,
+  project: string,
+  forum: string,
+) {
+  await projectAccess(actor, project);
+  const target = await destination(forum);
+  requireThat(
+    target?.forum && target.project === project,
+    "連携済みフォーラムが見つかりません",
+  );
+  return { guild: target.guild, mappings: await forumMappings(forum) };
+}
+
+export async function saveForumTags(
+  actor: Actor,
+  project: string,
+  forum: string,
+  mappings: { id: string; tag: string }[],
+  resync: boolean,
+) {
+  await transaction(async () => {
+    const { guild } = await forumTagSettings(actor, project, forum);
+    const options = await db()
+      .prepare(
+        "SELECT id FROM options WHERE project = ? AND kind IN ('status', 'priority')",
+      )
+      .all(project);
+    requireThat(
+      mappings.every(
+        ({ id, tag }) =>
+          options.some((option) => option.id === id) && discordId.test(tag),
+      ) &&
+        new Set(mappings.map(({ id }) => id)).size === mappings.length &&
+        new Set(mappings.map(({ tag }) => tag)).size === mappings.length,
+      "各タグを、このフォーラムの1つの項目にだけ割り当ててください",
+    );
+    db().prepare("DELETE FROM forum_tag_mappings WHERE forum = ?").queue(forum);
+    for (const { id, tag } of mappings)
+      db()
+        .prepare("INSERT INTO forum_tag_mappings VALUES (?, ?, ?)")
+        .queue(forum, id, tag);
+    if (resync && mappings.length) {
+      db()
+        .prepare(
+          `INSERT INTO outbox(ticket, link, channel, external, body, actor, kind)
+        SELECT id, link, channel, external, ?, ?, ? FROM tickets
+        WHERE project = ? AND channel_guild = ? AND channel IS NOT NULL AND link IS NOT NULL`,
+        )
+        .queue(forum, actor.id, tagSyncKind, project, guild);
+    }
+  });
+}
+
+function queueForumTagSync(
+  ticket: Pick<Ticket, "id" | "link" | "channel" | "external">,
+  actor: string,
+  kind: string = "",
+) {
+  if (!ticket.channel || !ticket.link) return;
+  db()
+    .prepare(
+      `INSERT INTO outbox(ticket, link, channel, external, body, actor, kind)
+    SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (
+      SELECT 1 FROM tickets t JOIN destinations d ON d.project = t.project
+      JOIN forum_tag_mappings m ON m.forum = d.id WHERE t.id = ?
+    )`,
+    )
+    .queue(
+      ticket.id,
+      ticket.link,
+      ticket.channel,
+      ticket.external,
+      kind,
+      actor,
+      tagSyncKind,
+      ticket.id,
+    );
+}
+
+async function forumTicket(channel: string, forum: string, guild: string) {
+  const target = await destination(forum);
+  if (!target?.forum || target.guild !== guild) return;
+  const ticket = await ticketAt(channel);
+  if (
+    ticket?.project === target.project &&
+    ticket.channel_guild === guild &&
+    ticket.external === target.external &&
+    ticket.link
+  )
+    return ticket;
+}
+
+export async function forumTagPlan(
+  channel: string,
+  forum: string,
+  guild: string,
+  link: string,
+  scope = "",
+) {
+  if (scope && scope !== forum && scope !== "status" && scope !== "priority")
+    return;
+  const ticket = await forumTicket(channel, forum, guild);
+  if (!ticket || ticket.link !== link) return;
+  const mappings = await forumMappings(forum);
+  const selected = mappings.filter(
+    ({ kind }) => !scope || scope === forum || scope === kind,
+  );
+  return {
+    managed: selected.map(({ tag }) => tag),
+    desired: selected
+      .filter((m) => ticket[m.kind] === m.id)
+      .map(({ tag }) => tag),
+  };
+}
+
+export async function ingestForumTags(
+  channel: string,
+  forum: string,
+  guild: string,
+  before: string[],
+  after: string[],
+  bot: string,
+) {
+  return transaction(async () => {
+    const ticket = await forumTicket(channel, forum, guild);
+    if (!ticket) return [];
+    const mappings = await forumMappings(forum);
+    const conflicts: string[] = [];
+    for (const kind of tagKinds) {
+      const old = mappings.filter(
+        (m) => m.kind === kind && before.includes(m.tag),
+      );
+      const next = mappings.filter(
+        (m) => m.kind === kind && after.includes(m.tag),
+      );
+      if (next.length === old.length && next.every((m) => old.includes(m)))
+        continue;
+      if (next.length > 1) {
+        conflicts.push(activityLabel(kind));
+        continue;
+      }
+      const option = next[0];
+      if (!option || ticket[kind] === option.id) continue;
+      db()
+        .prepare(`UPDATE tickets SET ${kind} = ? WHERE id = ?`)
+        .queue(option.id, ticket.id);
+      log(
+        ticket.id,
+        bot,
+        kind,
+        `-# Discord タグから${activityLabel(kind)}を「${option.name}」に変更しました`,
+      );
+    }
+    if (conflicts.length)
+      log(
+        ticket.id,
+        bot,
+        "タグ同期エラー",
+        `Discord 側のタグが複数あるため更新を保留しました（${conflicts.join("、")}）。`,
+      );
+    return conflicts;
+  });
+}
+
+export async function forumTagSyncError(item: Pending, message: string) {
+  await transaction(async () => {
+    const ticket = await ticketAt(item.channel);
+    if (ticket?.id === item.ticket && ticket.link === item.link)
+      log(ticket.id, item.actor, "タグ同期エラー", message);
+  });
+}
+
 async function create(
   project: string,
   reporter: string,
@@ -683,6 +875,8 @@ async function create(
   channel: string | null,
   external: number,
   channelGuild: string | null = null,
+  forum?: string,
+  tags: string[] = [],
 ) {
   requireThat(
     title.trim() && title.length <= 256 && ticketTypes.has(type),
@@ -691,14 +885,21 @@ async function create(
   const options = (await db()
     .prepare("SELECT * FROM options WHERE project = ?")
     .all(project)) as Option[];
-  const status = options.find(
-    (option) => option.kind === "status" && option.slug === "open",
-  );
-  const priority = options.find(
-    (option) => option.kind === "priority" && option.slug === "medium",
-  );
+  const mappings = forum ? await forumMappings(forum) : [];
+  const initial = (kind: (typeof tagKinds)[number], slug: string) => {
+    const matches = mappings.filter(
+      (m) => m.kind === kind && tags.includes(m.tag),
+    );
+    if (matches.length === 1) return matches[0].id;
+    return options.find(
+      (option) => option.kind === kind && option.slug === slug,
+    )?.id;
+  };
+  const status = initial("status", "open");
+  const priority = initial("priority", "medium");
   requireThat(status && priority, "初期値が設定されていません");
   const id = randomUUID();
+  const link = channel ? randomUUID() : null;
   db()
     .prepare(
       `INSERT INTO tickets(id, project, title, description, type, reporter, status, priority, channel, source, link, external, channel_guild)
@@ -711,15 +912,32 @@ async function create(
       description,
       type,
       reporter,
-      status.id,
-      priority.id,
+      status,
+      priority,
       channel,
       channel,
-      channel ? randomUUID() : null,
+      link,
       external,
       channelGuild,
     );
   log(id, reporter, "起票", "チケットを作成");
+  if (
+    mappings.some((m) => tags.includes(m.tag)) &&
+    tagKinds.some(
+      (kind) =>
+        mappings.filter((m) => m.kind === kind && tags.includes(m.tag)).length >
+        1,
+    )
+  ) {
+    log(
+      id,
+      reporter,
+      "タグ同期エラー",
+      "同じ種類のタグが複数あるため、該当項目に既定値を使いました。",
+    );
+  } else if (mappings.length) {
+    queueForumTagSync({ id, link, channel, external }, reporter);
+  }
   return id;
 }
 
@@ -735,6 +953,31 @@ export async function createTicket(
     async () =>
       await create(project, actor.id, title, description, type, null, 0),
   );
+}
+
+export async function newTicketProjects(
+  actor: Actor,
+  channel: string,
+  parent: string | null,
+  guild: string,
+) {
+  const [allowed, config, occupied] = await Promise.all([
+    projects(actor),
+    destination(channel, parent),
+    db()
+      .prepare("SELECT id FROM tickets WHERE source = ? OR channel = ?")
+      .get(channel, channel),
+  ]);
+  const choices = allowed.map(({ id, name }) => ({ id, name }));
+  const linked = choices.find(
+    ({ id }) => config?.guild === guild && config.project === id,
+  );
+  return {
+    choices: linked
+      ? [linked, ...choices.filter(({ id }) => id !== linked.id)]
+      : choices,
+    linkProject: occupied ? null : (linked?.id ?? null),
+  };
 }
 
 export async function newTicketProject(
@@ -763,7 +1006,13 @@ export async function createLinkedTicket(
   channel: string,
   parent: string | null,
   guild: string,
-  input: { project: string; title: string; description: string; type: string },
+  input: {
+    project: string;
+    title: string;
+    description: string;
+    type: string;
+    tags?: string[];
+  },
 ) {
   return transaction(async () => {
     const project = await newTicketProject(actor, channel, parent, guild);
@@ -771,6 +1020,11 @@ export async function createLinkedTicket(
       project.id === input.project,
       "連携先のプロジェクトが変更されています",
     );
+    const target = parent ? await destination(parent) : undefined;
+    const forum =
+      target?.forum && target.project === project.id && target.guild === guild
+        ? target.id
+        : undefined;
     return create(
       project.id,
       actor.id,
@@ -780,6 +1034,8 @@ export async function createLinkedTicket(
       channel,
       project.external,
       guild,
+      forum,
+      input.tags,
     );
   });
 }
@@ -791,6 +1047,7 @@ export async function createForumTicket(
   title: string,
   body: string,
   guild?: string,
+  tags: string[] = [],
 ) {
   return await transaction(async () => {
     const config = await destination(parent);
@@ -811,6 +1068,8 @@ export async function createForumTicket(
       channel,
       config.external,
       config.guild,
+      parent,
+      tags,
     );
   });
 }
@@ -836,11 +1095,17 @@ export async function linkTicket(
       !ticket.channel && !(await ticketAt(channel)),
       "チケットまたは連携先はすでに連携されています",
     );
+    const link = randomUUID();
     db()
       .prepare(
         "UPDATE tickets SET channel=?, link=?, external=?, channel_guild=? WHERE id=?",
       )
-      .queue(channel, randomUUID(), config.external, guild, ticket.id);
+      .queue(channel, link, config.external, guild, ticket.id);
+    if (parent)
+      queueForumTagSync(
+        { ...ticket, channel, link, external: config.external },
+        actor.id,
+      );
     log(ticket.id, actor.id, "連携", channel);
   });
 }
@@ -1043,6 +1308,7 @@ async function updateTicketField(
   const body = `-# ${label}が「${display || "未設定"}」に変更されました`;
   log(id, actor.id, key, body);
   enqueue(ticket, actor.id, key, body);
+  if (publicFields.has(key)) queueForumTagSync(ticket, actor.id, key);
 }
 
 function scheduleDefaultDeadlineReminders(ticket: Ticket, due: string | null) {
@@ -1309,7 +1575,7 @@ export async function activeNotification(item: Pending) {
     ticket?.id === item.ticket &&
     ticket.link === item.link &&
     ticket.external === item.external &&
-    canNotify(item.external, item.kind)
+    (item.kind === tagSyncKind || canNotify(item.external, item.kind))
   );
 }
 
