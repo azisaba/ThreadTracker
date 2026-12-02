@@ -347,6 +347,7 @@ export default async function Projects() {
                               <ForumTagDialog
                                 project={project.id}
                                 forum={channel.id}
+                                fields={config.fields}
                                 options={config.options.map(
                                   ({ id, kind, name }) => ({ id, kind, name }),
                                 )}

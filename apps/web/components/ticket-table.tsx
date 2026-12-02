@@ -45,6 +45,7 @@ export type Row = {
   title: string;
   type: string;
   description: string;
+  fields: Record<string, string | string[]>;
   assignees: string;
   priority_name: string;
   priority_color: string;
@@ -157,11 +158,13 @@ export function TicketTable({
   rows,
   sortByDue,
   options,
+  customFields,
   assigneeProfiles,
 }: {
   rows: Row[];
   sortByDue: boolean;
   options: ProjectOptions;
+  customFields: { id: string; project: string; name: string }[];
   assigneeProfiles: Promise<Map<string, DiscordProfile>>;
 }) {
   const router = useRouter();
@@ -403,8 +406,26 @@ export function TicketTable({
         flex: 1,
         tooltipField: "description",
       },
+      ...customFields.map(({ id, project, name }): ColDef<Row> => ({
+        colId: `custom:${id}`,
+        headerName: name,
+        valueGetter: ({ data }) => {
+          if (data?.project !== project) return null;
+          const value = data.fields[id];
+          return Array.isArray(value) ? value.join("、") : value || null;
+        },
+        tooltipValueGetter: ({ value }) => value,
+      })),
     ];
-  }, [assigneeProfiles, options, profiles, refreshing, save, sortByDue]);
+  }, [
+    assigneeProfiles,
+    customFields,
+    options,
+    profiles,
+    refreshing,
+    save,
+    sortByDue,
+  ]);
 
   return (
     <section aria-label="チケット一覧" className="min-w-0">

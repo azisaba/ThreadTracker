@@ -536,6 +536,13 @@ export async function changeField(
         .queue(path, path, choices, project, path, choices);
     }
 
+    if (kindChanged || choicesRemoved) {
+      db()
+        .prepare(
+          "DELETE FROM forum_field_tags WHERE field_id = ? AND (? OR choice NOT IN (SELECT value FROM json_each(?)))",
+        )
+        .queue(id, Number(kindChanged), choices);
+    }
     if (next) {
       db()
         .prepare(
@@ -585,7 +592,7 @@ export async function ticketListData(actor: Actor, selectedProject?: string) {
   const ids = allowed
     .filter(({ id }) => !selectedProject || id === selectedProject)
     .map(({ id }) => id);
-  const [rows, milestones, options] = await Promise.all([
+  const [rows, milestones, options, fields] = await Promise.all([
     ticketsForProjects(ids),
     milestonesForProjects(ids),
     ids.length
@@ -598,8 +605,15 @@ export async function ticketListData(actor: Actor, selectedProject?: string) {
           Pick<Option, "project" | "id" | "kind" | "name" | "color">[]
         >)
       : [],
+    ids.length
+      ? (db()
+          .prepare(
+            "SELECT * FROM fields WHERE project IN (SELECT value FROM json_each(?)) ORDER BY name, id",
+          )
+          .all(JSON.stringify(ids)) as Promise<(Field & { project: string })[]>)
+      : [],
   ]);
-  return { allowed, rows, milestones, options };
+  return { allowed, rows, milestones, options, fields };
 }
 
 async function ticketsForProjects(allowed: string[]) {
@@ -677,7 +691,8 @@ export const ticketTypes: ReadonlyMap<string, string> = new Map([
 type ForumTagMapping = {
   id: string;
   name: string;
-  kind: "status" | "priority";
+  kind: "status" | "priority" | `field:${string}`;
+  value: string;
   tag: string;
 };
 const tagKinds = ["status", "priority"] as const;
@@ -686,11 +701,15 @@ const tagSyncKind = "フォーラムタグ同期";
 async function forumMappings(forum: string) {
   return (await db()
     .prepare(
-      `SELECT o.id, o.name, o.kind, m.tag
+      `SELECT o.id, o.name, o.kind, m.tag, o.id AS value
     FROM forum_tag_mappings m JOIN options o ON o.id = m.option_id
-    WHERE m.forum = ?`,
+    WHERE m.forum = ?
+    UNION ALL
+    SELECT json_array(f.id, m.choice), f.name, 'field:' || f.id, m.tag, m.choice
+    FROM forum_field_tags m JOIN fields f ON f.id = m.field_id
+    WHERE m.forum = ? AND f.kind = 'choice'`,
     )
-    .all(forum)) as ForumTagMapping[];
+    .all(forum, forum)) as ForumTagMapping[];
 }
 
 export async function forumTagSettings(
@@ -721,20 +740,46 @@ export async function saveForumTags(
         "SELECT id FROM options WHERE project = ? AND kind IN ('status', 'priority')",
       )
       .all(project);
+    const fields = await db()
+      .prepare(
+        "SELECT id, choices FROM fields WHERE project = ? AND kind = 'choice'",
+      )
+      .all(project);
+    const choices = new Map(
+      fields.flatMap(({ id, choices }) =>
+        (JSON.parse(String(choices)) as string[]).map(
+          (choice) =>
+            [
+              JSON.stringify([id, choice]),
+              { field: String(id), choice },
+            ] as const,
+        ),
+      ),
+    );
     requireThat(
       mappings.every(
         ({ id, tag }) =>
-          options.some((option) => option.id === id) && discordId.test(tag),
+          (options.some((option) => option.id === id) || choices.has(id)) &&
+          discordId.test(tag),
       ) &&
         new Set(mappings.map(({ id }) => id)).size === mappings.length &&
         new Set(mappings.map(({ tag }) => tag)).size === mappings.length,
       "各タグを、このフォーラムの1つの項目にだけ割り当ててください",
     );
     db().prepare("DELETE FROM forum_tag_mappings WHERE forum = ?").queue(forum);
-    for (const { id, tag } of mappings)
-      db()
-        .prepare("INSERT INTO forum_tag_mappings VALUES (?, ?, ?)")
-        .queue(forum, id, tag);
+    db().prepare("DELETE FROM forum_field_tags WHERE forum = ?").queue(forum);
+    for (const { id, tag } of mappings) {
+      const fieldChoice = choices.get(id);
+      if (fieldChoice) {
+        db()
+          .prepare("INSERT INTO forum_field_tags VALUES (?, ?, ?, ?)")
+          .queue(forum, fieldChoice.field, fieldChoice.choice, tag);
+      } else {
+        db()
+          .prepare("INSERT INTO forum_tag_mappings VALUES (?, ?, ?)")
+          .queue(forum, id, tag);
+      }
+    }
     if (resync && mappings.length) {
       db()
         .prepare(
@@ -758,7 +803,10 @@ function queueForumTagSync(
       `INSERT INTO outbox(ticket, link, channel, external, body, actor, kind)
     SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (
       SELECT 1 FROM tickets t JOIN destinations d ON d.project = t.project
-      JOIN forum_tag_mappings m ON m.forum = d.id WHERE t.id = ?
+      WHERE t.id = ? AND (
+        EXISTS (SELECT 1 FROM forum_tag_mappings m WHERE m.forum = d.id)
+        OR EXISTS (SELECT 1 FROM forum_field_tags m WHERE m.forum = d.id)
+      )
     )`,
     )
     .queue(
@@ -793,18 +841,22 @@ export async function forumTagPlan(
   link: string,
   scope = "",
 ) {
-  if (scope && scope !== forum && scope !== "status" && scope !== "priority")
-    return;
   const ticket = await forumTicket(channel, forum, guild);
   if (!ticket || ticket.link !== link) return;
   const mappings = await forumMappings(forum);
   const selected = mappings.filter(
     ({ kind }) => !scope || scope === forum || scope === kind,
   );
+  const fields = JSON.parse(ticket.fields) as Record<string, unknown>;
   return {
     managed: selected.map(({ tag }) => tag),
     desired: selected
-      .filter((m) => ticket[m.kind] === m.id)
+      .filter(
+        ({ kind, value }) =>
+          (kind === "status" || kind === "priority"
+            ? ticket[kind]
+            : fields[kind.slice(6)]) === value,
+      )
       .map(({ tag }) => tag),
   };
 }
@@ -822,7 +874,7 @@ export async function ingestForumTags(
     if (!ticket) return [];
     const mappings = await forumMappings(forum);
     const conflicts: string[] = [];
-    for (const kind of tagKinds) {
+    for (const kind of new Set(mappings.map(({ kind }) => kind))) {
       const old = mappings.filter(
         (m) => m.kind === kind && before.includes(m.tag),
       );
@@ -831,20 +883,35 @@ export async function ingestForumTags(
       );
       if (next.length === old.length && next.every((m) => old.includes(m)))
         continue;
+      const label =
+        kind === "status" || kind === "priority"
+          ? activityLabel(kind)
+          : (next[0]?.name ?? kind);
       if (next.length > 1) {
-        conflicts.push(activityLabel(kind));
+        conflicts.push(label);
         continue;
       }
       const option = next[0];
-      if (!option || ticket[kind] === option.id) continue;
-      db()
-        .prepare(`UPDATE tickets SET ${kind} = ? WHERE id = ?`)
-        .queue(option.id, ticket.id);
+      if (!option) continue;
+      if (kind === "status" || kind === "priority") {
+        if (ticket[kind] === option.value) continue;
+        db()
+          .prepare(`UPDATE tickets SET ${kind} = ? WHERE id = ?`)
+          .queue(option.value, ticket.id);
+      } else {
+        const field = kind.slice(6);
+        if (JSON.parse(ticket.fields)[field] === option.value) continue;
+        db()
+          .prepare(
+            "UPDATE tickets SET fields = json_set(fields, ?, ?) WHERE id = ?",
+          )
+          .queue(`$.${JSON.stringify(field)}`, option.value, ticket.id);
+      }
       log(
         ticket.id,
         bot,
-        kind,
-        `-# Discord タグから${activityLabel(kind)}を「${option.name}」に変更しました`,
+        kind.startsWith("field:") ? "fields" : kind,
+        `-# Discord タグから${label}を「${kind.startsWith("field:") ? option.value : option.name}」に変更しました`,
       );
     }
     if (conflicts.length)
@@ -898,12 +965,20 @@ async function create(
   const status = initial("status", "open");
   const priority = initial("priority", "medium");
   requireThat(status && priority, "初期値が設定されていません");
+  const initialFields: Record<string, string> = {};
+  const tagged = mappings.filter(({ tag }) => tags.includes(tag));
+  const groups = new Set(tagged.map(({ kind }) => kind));
+  for (const kind of groups) {
+    if (!kind.startsWith("field:")) continue;
+    const matches = tagged.filter((entry) => entry.kind === kind);
+    if (matches.length === 1) initialFields[kind.slice(6)] = matches[0].value;
+  }
   const id = randomUUID();
   const link = channel ? randomUUID() : null;
   db()
     .prepare(
-      `INSERT INTO tickets(id, project, title, description, type, reporter, status, priority, channel, source, link, external, channel_guild)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO tickets(id, project, title, description, type, reporter, status, priority, channel, source, link, external, channel_guild, fields)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .queue(
       id,
@@ -919,21 +994,19 @@ async function create(
       link,
       external,
       channelGuild,
+      JSON.stringify(initialFields),
     );
   log(id, reporter, "起票", "チケットを作成");
   if (
-    mappings.some((m) => tags.includes(m.tag)) &&
-    tagKinds.some(
-      (kind) =>
-        mappings.filter((m) => m.kind === kind && tags.includes(m.tag)).length >
-        1,
+    [...groups].some(
+      (kind) => tagged.filter((entry) => entry.kind === kind).length > 1,
     )
   ) {
     log(
       id,
       reporter,
       "タグ同期エラー",
-      "同じ種類のタグが複数あるため、該当項目に既定値を使いました。",
+      "同じ項目に対応するタグが複数あるため、該当項目のタグを取り込みませんでした。",
     );
   } else if (mappings.length) {
     queueForumTagSync({ id, link, channel, external }, reporter);
@@ -1208,6 +1281,7 @@ async function updateTicketField(
   let value = typeof input === "string" ? input : "";
   let display = value;
   let label = activityLabel(key);
+  let tagScope = publicFields.has(key) ? key : undefined;
   if (publicFields.has(key)) {
     const option = (await db()
       .prepare(
@@ -1254,6 +1328,7 @@ async function updateTicketField(
     >;
     current[field.id] = multiple ? [...new Set(values)] : value;
     label = field.name;
+    if (field.kind === "choice") tagScope = `field:${field.id}`;
     display = multiple ? values.join(", ") : value;
     value = JSON.stringify(current);
   }
@@ -1308,7 +1383,7 @@ async function updateTicketField(
   const body = `-# ${label}が「${display || "未設定"}」に変更されました`;
   log(id, actor.id, key, body);
   enqueue(ticket, actor.id, key, body);
-  if (publicFields.has(key)) queueForumTagSync(ticket, actor.id, key);
+  if (tagScope) queueForumTagSync(ticket, actor.id, tagScope);
 }
 
 function scheduleDefaultDeadlineReminders(ticket: Ticket, due: string | null) {

@@ -30,6 +30,7 @@ export default async function Tickets({
     rows: candidates,
     milestones,
     options,
+    fields,
   } = await ticketListData(user, filter.project);
   const query = (filter.q ?? "").toString().toLowerCase();
   const now = new Date().toISOString();
@@ -140,6 +141,13 @@ export default async function Tickets({
           rows.flatMap(({ assignees }) => JSON.parse(assignees) as string[]),
         )}
         options={projectOptions}
+        customFields={fields.map(({ id, project, name }) => ({
+          id,
+          project,
+          name: filter.project
+            ? name
+            : `${name}（${projectNames.get(project)}）`,
+        }))}
         sortByDue={filter.sort === "due"}
         rows={rows.map((item) => ({
           id: item.id,
@@ -150,6 +158,7 @@ export default async function Tickets({
           title: item.title,
           type: item.type,
           description: item.description,
+          fields: JSON.parse(item.fields) as Record<string, string | string[]>,
           assignees: item.assignees,
           priority_name: item.priority_name,
           priority_rank: item.priority_rank,
