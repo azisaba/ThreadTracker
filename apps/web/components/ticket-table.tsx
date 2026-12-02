@@ -1,36 +1,37 @@
 "use client";
 
+import {
+  AllCommunityModule,
+  ModuleRegistry,
+  themeQuartz,
+  type ColDef,
+  type GridApi,
+  type RowSelectionOptions,
+} from "ag-grid-community";
+import { AgGridReact, type CustomCellRendererProps } from "ag-grid-react";
 import Link from "next/link";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "./ui/collapsible";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "./ui/table";
+import { useCallback, useMemo, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { Button } from "./ui/button";
+import {
+  editableFields,
+  TicketGridCellEditor,
+  TicketGridEditForm,
+  type BulkEditField,
+  type EditField,
+  type ProjectOptions,
+} from "./ticket-grid-edit";
+import { TicketTypeBadge, ticketTypeLabel } from "./ticket-type-badge";
+import { optionColorStyle } from "./option-color";
 import { Badge } from "./ui/badge";
-import { useEffect, useState } from "react";
-import type { ReactNode } from "react";
 
-const columns = [
-  "ID",
-  "優先度",
-  "ステータス",
-  "タイトル",
-  "タイプ",
-  "担当者",
-  "説明",
-] as const;
-type Column = (typeof columns)[number];
+ModuleRegistry.registerModules([AllCommunityModule]);
+
 export type Row = {
   id: string;
+  project: string;
+  status: string;
+  priority: string;
   key: string;
   title: string;
   type: string;
@@ -38,140 +39,418 @@ export type Row = {
   assignees: string;
   priority_name: string;
   priority_color: string;
+  priority_rank: number;
   status_name: string;
   status_color: string;
+  due: string | null;
   overdue: boolean;
 };
 
-export function TicketTable({ rows }: { rows: Row[] }) {
-  const [order, setOrder] = useState<Column[]>([...columns]);
-  useEffect(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem("tt_columns") ?? "null");
-      if (
-        Array.isArray(saved) &&
-        saved.length === columns.length &&
-        columns.every((column) => saved.includes(column))
-      )
-        setOrder(saved);
-    } catch {
-      /* An invalid preference can be replaced. */
-    }
-  }, []);
-  function move(index: number, offset: number) {
-    const next = [...order];
-    [next[index], next[index + offset]] = [next[index + offset], next[index]];
-    setOrder(next);
-    localStorage.setItem("tt_columns", JSON.stringify(next));
-  }
+const naturalOrder = new Intl.Collator("ja", { numeric: true });
+const defaultColDef: ColDef<Row> = {
+  minWidth: 120,
+  filter: "agTextColumnFilter",
+  sortable: true,
+  resizable: true,
+};
+const rowSelection: RowSelectionOptions<Row> = {
+  mode: "multiRow",
+  selectAll: "currentPage",
+};
+const selectionColumnDef = {
+  pinned: "left" as const,
+  lockPosition: "left" as const,
+  width: 48,
+};
+
+const theme = themeQuartz.withParams({
+  backgroundColor: "var(--background)",
+  foregroundColor: "var(--foreground)",
+  borderColor: "var(--border)",
+  headerBackgroundColor: "var(--muted)",
+});
+const localeText = {
+  noRowsToShow: "チケットはありません。",
+  noMatchingRows: "該当するチケットはありません。",
+  page: "ページ",
+  to: "〜",
+  of: "/",
+  pageSizeSelectorLabel: "表示件数",
+  firstPage: "最初のページ",
+  previousPage: "前のページ",
+  nextPage: "次のページ",
+  lastPage: "最後のページ",
+  filterOoo: "絞り込み…",
+  contains: "含む",
+  notContains: "含まない",
+  equals: "一致",
+  notEqual: "一致しない",
+  startsWith: "で始まる",
+  endsWith: "で終わる",
+  blank: "空欄",
+  notBlank: "空欄以外",
+  andCondition: "かつ",
+  orCondition: "または",
+};
+
+function ticketLink({ data, value }: CustomCellRendererProps<Row>) {
+  if (!data) return null;
   return (
     <>
-      <Collapsible className="mb-3 text-sm">
-        <CollapsibleTrigger asChild>
-          <Button type="button" variant="outline" size="sm">
-            列の並び順
-          </Button>
-        </CollapsibleTrigger>
-        <CollapsibleContent>
-          <ol className="mt-2 flex flex-wrap gap-2">
-            {order.map((column, index) => (
-              <li key={column} className="rounded border px-2 py-1">
-                {column}{" "}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`${column}を左へ`}
-                  disabled={!index}
-                  onClick={() => move(index, -1)}
-                >
-                  ←
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`${column}を右へ`}
-                  disabled={index === order.length - 1}
-                  onClick={() => move(index, 1)}
-                >
-                  →
-                </Button>
-              </li>
-            ))}
-          </ol>
-        </CollapsibleContent>
-      </Collapsible>
-      <div className="overflow-auto rounded-xl border border-slate-200 bg-white">
-        <Table className="w-full text-left text-sm">
-          <TableHeader className="bg-slate-100">
-            <TableRow>
-              {order.map((column) => (
-                <TableHead className="whitespace-nowrap p-3" key={column}>
-                  {column}
-                </TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((row) => {
-              const values: Record<Column, ReactNode> = {
-                ID: (
-                  <Link title={row.key} href={`/tickets/${row.key}`}>
-                    {row.key}
-                  </Link>
-                ),
-                優先度: (
-                  <Badge
-                    variant="outline"
-                    style={{ color: row.priority_color }}
-                  >
-                    {row.priority_name}
-                  </Badge>
-                ),
-                ステータス: (
-                  <Badge variant="outline" style={{ color: row.status_color }}>
-                    {row.status_name}
-                  </Badge>
-                ),
-                タイトル: (
-                  <>
-                    <Link className="font-medium" href={`/tickets/${row.key}`}>
-                      {row.title}
-                    </Link>
-                    {row.overdue && (
-                      <span className="ml-2 text-xs text-red-700">
-                        期限超過
-                      </span>
-                    )}
-                  </>
-                ),
-                タイプ: row.type === "bug" ? "バグ" : "タスク",
-                担当者:
-                  (JSON.parse(row.assignees) as string[]).join(", ") ||
-                  "未設定",
-                説明: (
-                  <span className="line-clamp-2 min-w-32">
-                    {row.description || "—"}
-                  </span>
-                ),
-              };
-              return (
-                <TableRow className="border-t border-slate-100" key={row.id}>
-                  {order.map((column) => (
-                    <TableCell key={column} className="whitespace-normal p-3">
-                      {values[column]}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
-        {!rows.length && (
-          <p className="p-5 text-slate-600">該当するチケットはありません。</p>
-        )}
-      </div>
+      <Link
+        className="font-medium hover:underline"
+        href={`/tickets/${data.key}`}
+      >
+        {value}
+      </Link>
     </>
+  );
+}
+
+function hasChanged(row: Row, field: EditField, value: string) {
+  if (field === "due") return (row.due ?? "") !== value.split("T")[0];
+  if (field === "assignees") {
+    const previous = new Set(JSON.parse(row.assignees) as string[]);
+    const next = new Set(value.split(/[ ,]+/).filter(Boolean));
+    return (
+      previous.size !== next.size || [...next].some((id) => !previous.has(id))
+    );
+  }
+  return row[field] !== value;
+}
+
+function restoreColumnOrder(api: GridApi<Row>) {
+  try {
+    const saved: unknown = JSON.parse(
+      localStorage.getItem("tt_columns") ?? "null",
+    );
+    if (!Array.isArray(saved)) return;
+    const current = api.getColumnState().map(({ colId }) => colId);
+    const order = [
+      ...new Set(
+        saved.filter(
+          (id): id is string => typeof id === "string" && current.includes(id),
+        ),
+      ),
+    ];
+    api.applyColumnState({
+      state: [...order, ...current.filter((id) => !order.includes(id))].map(
+        (colId) => ({ colId }),
+      ),
+      applyOrder: true,
+    });
+  } catch {
+    // Preferences are optional when local storage is unavailable.
+  }
+}
+
+export function TicketTable({
+  rows,
+  sortByDue,
+  options,
+}: {
+  rows: Row[];
+  sortByDue: boolean;
+  options: ProjectOptions;
+}) {
+  const router = useRouter();
+  const grid = useRef<AgGridReact<Row>>(null);
+  const saving = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [refreshing, startTransition] = useTransition();
+  const [selected, setSelected] = useState<Row[]>([]);
+  const [bulkField, setBulkField] = useState<BulkEditField | "">("");
+  const [message, setMessage] = useState("");
+  const singleProject = selected.every(
+    (row) => row.project === selected[0]?.project,
+  );
+  const canBulkEdit = (field: EditField) =>
+    singleProject || (field !== "priority" && field !== "status");
+
+  const save = useCallback(
+    async (targets: Row[], field: EditField, value: string, bulk = false) => {
+      if (saving.current || refreshing) return;
+      const changed = targets.filter((target) => {
+        const row = grid.current?.api.getRowNode(target.id)?.data ?? target;
+        if (hasChanged(row, field, value)) return true;
+        if (bulk) grid.current?.api.getRowNode(row.id)?.setSelected(false);
+        return false;
+      });
+      if (!changed.length) {
+        if (bulk) setBulkField("");
+        return;
+      }
+      saving.current = true;
+      setBusy(true);
+      setMessage("保存中…");
+      const failed: string[] = [];
+      let updated = 0;
+      try {
+        for (const row of changed) {
+          try {
+            const response = await fetch("/api/tracker", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "update",
+                id: row.id,
+                key: field,
+                value,
+              }),
+            });
+            if (!response.ok) {
+              const error = await response.json().catch(() => null);
+              throw new Error(error?.error || `HTTP ${response.status}`);
+            }
+            updated++;
+            if (bulk) grid.current?.api.getRowNode(row.id)?.setSelected(false);
+          } catch (error) {
+            failed.push(
+              `${row.key}（${error instanceof Error ? error.message : "通信エラー"}）`,
+            );
+          }
+        }
+        setMessage(
+          failed.length
+            ? `${updated}件を保存しました。保存できなかったチケット ${failed.join("、")}`
+            : `${updated}件を保存しました。`,
+        );
+        if (updated) startTransition(() => router.refresh());
+        if (bulk && !failed.length) setBulkField("");
+      } finally {
+        saving.current = false;
+        setBusy(false);
+      }
+    },
+    [refreshing, router],
+  );
+
+  const columns = useMemo<ColDef<Row>[]>(() => {
+    const edit = (field: EditField): ColDef<Row> => ({
+      editable: () => !saving.current && !refreshing,
+      cellEditor: TicketGridCellEditor,
+      cellEditorPopup: true,
+      cellEditorPopupPosition:
+        field === "title" || field === "assignees" ? "over" : "under",
+      cellEditorParams: { field, options, save },
+      suppressKeyboardEvent: ({ editing, event }) =>
+        editing && event.key !== "Escape" && event.key !== "Tab",
+      cellClass: "cursor-pointer",
+    });
+    return [
+      {
+        ...edit("priority"),
+        colId: "優先度",
+        field: "priority_name",
+        headerName: "優先度",
+        width: 130,
+        initialSort: sortByDue ? null : "desc",
+        comparator: (_a, _b, a, b) =>
+          (a.data?.priority_rank ?? 0) - (b.data?.priority_rank ?? 0),
+        cellRenderer: ({ data, value }: CustomCellRendererProps<Row>) => (
+          <Badge
+            style={
+              data?.priority_color
+                ? optionColorStyle(data.priority_color)
+                : undefined
+            }
+          >
+            {value}
+          </Badge>
+        ),
+      },
+      {
+        colId: "ID",
+        field: "key",
+        headerName: "ID",
+        width: 130,
+        comparator: naturalOrder.compare,
+        cellRenderer: (params: CustomCellRendererProps<Row>) =>
+          ticketLink(params),
+      },
+      {
+        ...edit("title"),
+        colId: "タイトル",
+        field: "title",
+        headerName: "タイトル",
+        minWidth: 220,
+        flex: 2,
+        tooltipField: "title",
+        cellRenderer: ({ data, value }: CustomCellRendererProps<Row>) => (
+          <>
+            <span className="font-medium">{value}</span>
+            {data?.overdue && (
+              <span className="ml-2 text-xs text-red-700">期限超過</span>
+            )}
+          </>
+        ),
+      },
+      {
+        ...edit("status"),
+        colId: "ステータス",
+        field: "status_name",
+        headerName: "ステータス",
+        width: 172,
+        cellRenderer: ({ data, value }: CustomCellRendererProps<Row>) => (
+          <Badge
+            style={
+              data?.status_color
+                ? optionColorStyle(data.status_color)
+                : undefined
+            }
+          >
+            {value}
+          </Badge>
+        ),
+      },
+      {
+        ...edit("assignees"),
+        colId: "担当者",
+        headerName: "担当者",
+        width: 193,
+        valueGetter: ({ data }) =>
+          (JSON.parse(data?.assignees ?? "[]") as string[]).join(", ") ||
+          "未設定",
+        tooltipValueGetter: ({ value }) => value,
+      },
+      {
+        ...edit("type"),
+        colId: "タイプ",
+        headerName: "タイプ",
+        width: 132,
+        valueGetter: ({ data }) => (data ? ticketTypeLabel(data.type) : ""),
+        cellRenderer: ({ data }: CustomCellRendererProps<Row>) =>
+          data ? <TicketTypeBadge type={data.type} /> : null,
+      },
+      {
+        ...edit("due"),
+        colId: "期限",
+        field: "due",
+        headerName: "期限",
+        width: 148,
+        initialSort: sortByDue ? "asc" : null,
+        comparator: (
+          a: string | null,
+          b: string | null,
+          _nodeA,
+          _nodeB,
+          descending,
+        ) => {
+          if (!a || !b)
+            return (Number(!a) - Number(!b)) * (descending ? -1 : 1);
+          return a.localeCompare(b);
+        },
+      },
+      {
+        colId: "説明",
+        field: "description",
+        headerName: "説明",
+        minWidth: 180,
+        flex: 1,
+        tooltipField: "description",
+      },
+    ];
+  }, [options, refreshing, save, sortByDue]);
+
+  return (
+    <section aria-label="チケット一覧" className="min-w-0">
+      <p className="mb-2 text-sm text-muted-foreground">
+        列名で並べ替え、対象のセルをクリックして編集できます。左端のチェックボックスで一括編集するチケットを選べます。
+      </p>
+      {selected.length > 0 && (
+        <div className="mb-3 space-y-2 rounded-md border p-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <label htmlFor="ticket-bulk-field">
+              {selected.length}件を一括編集
+            </label>
+            <select
+              id="ticket-bulk-field"
+              className="rounded border bg-background px-2 py-1"
+              disabled={busy || refreshing}
+              value={bulkField}
+              onChange={(event) =>
+                setBulkField(event.target.value as BulkEditField | "")
+              }
+            >
+              <option value="">項目を選択</option>
+              {(
+                Object.entries(editableFields) as [BulkEditField, string][]
+              ).map(([field, label]) => (
+                <option
+                  key={field}
+                  value={field}
+                  disabled={!canBulkEdit(field)}
+                >
+                  {label}
+                </option>
+              ))}
+            </select>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={busy || refreshing}
+              onClick={() => grid.current?.api.deselectAll()}
+            >
+              選択を解除
+            </Button>
+          </div>
+          {!singleProject && (
+            <p className="text-sm text-muted-foreground">
+              優先度・ステータスの一括編集は、同じプロジェクトのチケットを選択してください。
+            </p>
+          )}
+          {bulkField && canBulkEdit(bulkField) && (
+            <fieldset disabled={busy || refreshing} className="max-w-sm">
+              <TicketGridEditForm
+                key={`${bulkField}:${selected[0].project}`}
+                field={bulkField}
+                project={selected[0].project}
+                options={options}
+                onSave={(value) => void save(selected, bulkField, value, true)}
+              />
+            </fieldset>
+          )}
+        </div>
+      )}
+      {message && (
+        <p role="status" className="mb-2 text-sm">
+          {message}
+        </p>
+      )}
+      <div className={rows.length ? "h-[clamp(24rem,65vh,48rem)]" : "h-56"}>
+        <AgGridReact<Row>
+          ref={grid}
+          theme={theme}
+          readOnlyEdit
+          singleClickEdit
+          stopEditingWhenCellsLoseFocus
+          maintainColumnOrder
+          rowSelection={rowSelection}
+          selectionColumnDef={selectionColumnDef}
+          onSelectionChanged={({ api }) => setSelected(api.getSelectedRows())}
+          rowData={rows}
+          columnDefs={columns}
+          defaultColDef={defaultColDef}
+          localeText={localeText}
+          getRowId={({ data }) => data.id}
+          pagination
+          paginationPageSize={25}
+          paginationPageSizeSelector={[25, 50, 100]}
+          onGridReady={({ api }) => restoreColumnOrder(api)}
+          onColumnMoved={({ api, finished, source }) => {
+            if (!finished || source === "api") return;
+            try {
+              localStorage.setItem(
+                "tt_columns",
+                JSON.stringify(api.getColumnState().map(({ colId }) => colId)),
+              );
+            } catch {
+              // Column ordering still works without local storage.
+            }
+          }}
+        />
+      </div>
+    </section>
   );
 }

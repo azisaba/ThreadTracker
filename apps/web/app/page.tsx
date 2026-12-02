@@ -16,8 +16,8 @@ export default async function Home() {
         </Button>
       </Card>
     );
-  const items = tickets(user).filter((item) => !item.done);
-  if (!projects(user).length)
+  const items = (await tickets(user)).filter((item) => !item.done);
+  if (!(await projects(user)).length)
     return (
       <p>
         {canCreateProject(user) ? (

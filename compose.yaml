@@ -1,29 +1,12 @@
 services:
-  web:
-    build:
-      context: .
-      target: web
-    env_file: .env
-    environment:
-      DATABASE_PATH: /data/threadtracker.sqlite
-    ports:
-      - "${WEB_PORT:-3000}:3000"
-    volumes:
-      - threadtracker-data:/data
-    restart: unless-stopped
-
   bot:
     build:
       context: .
       target: bot
     environment:
-      DATABASE_PATH: /data/threadtracker.sqlite
-      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN}
-      DISCORD_GUILD_ID: ${DISCORD_GUILD_ID}
+      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN:?Set DISCORD_BOT_TOKEN}
+      DISCORD_GUILD_ID: ${DISCORD_GUILD_ID:?Set DISCORD_GUILD_ID}
       DISCORD_EXTERNAL_GUILD_IDS: ${DISCORD_EXTERNAL_GUILD_IDS:-}
-    volumes:
-      - threadtracker-data:/data
+      APP_URL: ${APP_URL:?Set APP_URL}
+      BOT_API_TOKEN: ${BOT_API_TOKEN:?Set BOT_API_TOKEN}
     restart: unless-stopped
-
-volumes:
-  threadtracker-data:

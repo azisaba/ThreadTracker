@@ -3,17 +3,20 @@ import { actor, actorFromToken } from "../../../auth";
 import {
   activities,
   addComment,
+  changeField,
   configuration,
   createField,
   createProject,
   createTicket,
   editTicketText,
+  FieldConfirmationRequired,
   forwardComment,
   getTicketByReference,
   projects,
   projectAccess,
   saveDestination,
   removeDestination,
+  renameProject,
   renameProjectPrefix,
   saveMilestone,
   saveOption,
@@ -33,17 +36,17 @@ export async function GET(request: NextRequest) {
   try {
     const id = searchParams.get("ticket");
     if (id) {
-      const ticket = getTicketByReference(user, id);
+      const ticket = await getTicketByReference(user, id);
       return NextResponse.json({
         ticket,
-        activity: activities(user, ticket.id),
+        activity: await activities(user, ticket.id),
       });
     }
     const project = searchParams.get("project");
-    if (project) return NextResponse.json(configuration(user, project));
+    if (project) return NextResponse.json(await configuration(user, project));
     return NextResponse.json({
-      projects: projects(user),
-      tickets: tickets(user),
+      projects: await projects(user),
+      tickets: await tickets(user),
     });
   } catch {
     return new Response(null, { status: 404 });
@@ -84,7 +87,7 @@ export async function POST(request: NextRequest) {
   try {
     switch (value("action")) {
       case "project":
-        created = createProject(
+        created = await createProject(
           user,
           value("name"),
           value("roles").split(/[ ,]+/).filter(Boolean),
@@ -92,12 +95,16 @@ export async function POST(request: NextRequest) {
         );
         path = "/projects";
         break;
+      case "rename-project":
+        await renameProject(user, project, value("name"));
+        path = "/projects";
+        break;
       case "rename-project-prefix":
-        renameProjectPrefix(user, project, value("prefix"));
+        await renameProjectPrefix(user, project, value("prefix"));
         path = "/projects";
         break;
       case "destination": {
-        projectAccess(user, project);
+        await projectAccess(user, project);
         const token = process.env.DISCORD_BOT_TOKEN;
         if (!token || !/^\d{17,20}$/.test(id))
           throw new Error("Discord チャンネルを確認できません");
@@ -113,7 +120,7 @@ export async function POST(request: NextRequest) {
         if (typeof channel.guild_id !== "string")
           throw new Error("サーバー内のチャンネルを指定してください");
 
-        saveDestination(
+        await saveDestination(
           user,
           project,
           id,
@@ -125,11 +132,11 @@ export async function POST(request: NextRequest) {
         break;
       }
       case "remove-destination":
-        removeDestination(user, project, id);
+        await removeDestination(user, project, id);
         path = "/projects";
         break;
       case "option":
-        saveOption(user, project, {
+        await saveOption(user, project, {
           id,
           kind: value("kind"),
           slug: value("slug"),
@@ -141,7 +148,7 @@ export async function POST(request: NextRequest) {
         path = "/projects";
         break;
       case "field":
-        createField(
+        await createField(
           user,
           project,
           value("name"),
@@ -153,8 +160,29 @@ export async function POST(request: NextRequest) {
         );
         path = "/projects";
         break;
+      case "edit-field":
+      case "delete-field":
+        await changeField(
+          user,
+          project,
+          id,
+          value("expected"),
+          input.confirmed === true,
+          value("action") === "edit-field"
+            ? {
+                name: value("name"),
+                kind: value("kind"),
+                choices: value("choices")
+                  .split("\n")
+                  .map((item) => item.trim())
+                  .filter(Boolean),
+              }
+            : undefined,
+        );
+        path = "/projects";
+        break;
       case "milestone":
-        saveMilestone(user, project, {
+        await saveMilestone(user, project, {
           id,
           name: value("name"),
           due: value("due"),
@@ -163,30 +191,35 @@ export async function POST(request: NextRequest) {
         path = "/milestones";
         break;
       case "ticket":
-        created = createTicket(
+        created = await createTicket(
           user,
           project,
           value("title"),
           value("description"),
           value("type"),
         );
-        ticketKey = getTicketByReference(user, created).key;
+        ticketKey = (await getTicketByReference(user, created)).key;
         path = `/tickets/${ticketKey}`;
         break;
       case "edit-ticket-text": {
-        const ticket = getTicketByReference(user, id);
-        editTicketText(user, ticket.id, value("title"), value("description"));
+        const ticket = await getTicketByReference(user, id);
+        await editTicketText(
+          user,
+          ticket.id,
+          value("title"),
+          value("description"),
+        );
         path = `/tickets/${ticket.key}`;
         break;
       }
       case "update": {
-        const ticket = getTicketByReference(user, id);
+        const ticket = await getTicketByReference(user, id);
         const key = value("key");
         const raw = value("value");
         const localDue =
           !json && key === "due" && /^\d{4}-\d{2}-\d{2}$/.test(raw);
         const fieldValue = localDue ? `${raw}T23:59:59.999+09:00` : raw;
-        setTicket(
+        await setTicket(
           user,
           ticket.id,
           key,
@@ -202,14 +235,14 @@ export async function POST(request: NextRequest) {
         break;
       }
       case "comment": {
-        const ticket = getTicketByReference(user, id);
-        addComment(user, ticket.id, value("body"));
+        const ticket = await getTicketByReference(user, id);
+        await addComment(user, ticket.id, value("body"));
         path = `/tickets/${ticket.key}`;
         break;
       }
       case "forward": {
-        const ticket = getTicketByReference(user, id);
-        forwardComment(
+        const ticket = await getTicketByReference(user, id);
+        await forwardComment(
           user,
           ticket.id,
           Number(value("activity")),
@@ -223,6 +256,11 @@ export async function POST(request: NextRequest) {
         return new Response("無効な操作です", { status: 400 });
     }
   } catch (error) {
+    if (json && error instanceof FieldConfirmationRequired)
+      return NextResponse.json(
+        { confirmation: error.message },
+        { status: 409 },
+      );
     const message =
       error instanceof Error && !("code" in error)
         ? error.message

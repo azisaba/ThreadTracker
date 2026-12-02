@@ -1,3 +1,4 @@
+import "./database";
 import {
   createCipheriv,
   createDecipheriv,
@@ -36,7 +37,10 @@ export function seal(token: string) {
   const cipher = createCipheriv("aes-256-gcm", sessionKey(), iv);
   const payload = Buffer.concat([
     cipher.update(
-      JSON.stringify({ token, expires: Date.now() + 8 * 3600_000 }),
+      Buffer.from(
+        JSON.stringify({ token, expires: Date.now() + 8 * 3600_000 }),
+        "utf8",
+      ),
     ),
     cipher.final(),
   ]);
@@ -94,6 +98,16 @@ const processCache = globalThis as typeof globalThis & {
 const actorLookups = (processCache.threadTrackerActorLookups ??= new Map());
 const maxCachedLookups = 1024;
 
+function discordActorCacheTtlMs() {
+  const configured = process.env.DISCORD_ACTOR_CACHE_TTL_SECONDS?.trim();
+  const seconds = configured ? Number(configured) : 600;
+  return Number.isSafeInteger(seconds) &&
+    seconds >= 0 &&
+    Number.isSafeInteger(seconds * 1_000)
+    ? seconds * 1_000
+    : 600_000;
+}
+
 export function actorFromToken(
   token: string,
   guild = oauthConfig().guild,
@@ -118,7 +132,7 @@ export function actorFromToken(
   actorLookups.set(key, lookup);
   void lookup.result.then(
     (member) => {
-      lookup.expires = Date.now() + (member ? 30_000 : 5_000);
+      lookup.expires = Date.now() + (member ? discordActorCacheTtlMs() : 5_000);
     },
     (error: unknown) => {
       lookup.expires =

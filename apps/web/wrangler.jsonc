@@ -1,0 +1,47 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "threadtracker",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-01-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "APP_URL": "https://tracker.azisaba.dev/",
+    "DISCORD_CLIENT_ID": "1577323509275959540",
+    "DISCORD_GUILD_ID": "695918397002874880",
+    "DISCORD_EXTERNAL_GUILD_IDS": "357134045328572418",
+    "PROJECT_CREATOR_ROLE_IDS": "695920999803125781",
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "invocation_logs": true,
+      "persist": true,
+    },
+    "issues": {
+      "enabled": true,
+    },
+  },
+  "routes": [
+    {
+      "pattern": "tracker.azisaba.dev",
+      "custom_domain": true,
+    },
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS",
+  },
+  "services": [
+    { "binding": "WORKER_SELF_REFERENCE", "service": "threadtracker" },
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "threadtracker",
+      "database_id": "709cc976-84e8-4f4d-862d-0c35cfa385e1",
+      "migrations_dir": "migrations",
+    },
+  ],
+}

@@ -10,7 +10,12 @@ import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
 import { Button } from "../../components/ui/button";
 import { redirect } from "next/navigation";
-import { configuration, projects, tickets } from "@threadtracker/core";
+import {
+  configuration,
+  deadlineDate,
+  projects,
+  tickets,
+} from "@threadtracker/core";
 import { actor } from "../../auth";
 import { FormDialog } from "../../components/dialog";
 import { TicketTable } from "../../components/ticket-table";
@@ -23,34 +28,47 @@ export default async function Tickets({
   const user = await actor();
   if (!user) redirect("/");
   const filter = await searchParams;
-  const allowed = projects(user);
+  const activeOnly =
+    filter.active === "1" ||
+    (filter.active === undefined && filter.filters !== "1");
+  const allowed = await projects(user);
   const query = (filter.q ?? "").toString().toLowerCase();
   const now = new Date().toISOString();
-  const rows = tickets(user).filter(
+  const rows = (await tickets(user)).filter(
     (item) =>
       (!filter.project || item.project === filter.project) &&
       (!filter.milestone || item.milestone === filter.milestone) &&
       (!filter.mine || JSON.parse(item.assignees).includes(user.id)) &&
       (!filter.unlinked || !item.channel) &&
-      (!filter.active || !item.done) &&
+      (!activeOnly || !item.done) &&
       (!filter.overdue || (!item.done && item.due && item.due < now)) &&
       (!query ||
         [item.key, item.id, item.title, item.description].some((text) =>
           text.toLowerCase().includes(query),
         )),
   );
-  if (filter.sort === "due")
-    rows.sort((left, right) =>
-      (left.due ?? "~").localeCompare(right.due ?? "~"),
-    );
-  const milestones = allowed
-    .filter((project) => !filter.project || project.id === filter.project)
-    .flatMap((project) =>
-      configuration(user, project.id).milestones.map((item) => ({
-        ...item,
-        project: project.name,
+  const configuredProjects = await Promise.all(
+    allowed
+      .filter((project) => !filter.project || project.id === filter.project)
+      .map(async (project) => ({
+        project,
+        config: await configuration(user, project.id),
       })),
-    );
+  );
+  const milestones = configuredProjects.flatMap(({ project, config }) =>
+    config.milestones.map((item) => ({ ...item, project: project.name })),
+  );
+  const projectOptions = Object.fromEntries(
+    configuredProjects.map(({ project, config }) => [
+      project.id,
+      config.options.map(({ id, kind, name, color }) => ({
+        id,
+        kind,
+        name,
+        color,
+      })),
+    ]),
+  );
   return (
     <>
       <div className="mb-5 flex items-center justify-between">
@@ -114,7 +132,8 @@ export default async function Tickets({
       </div>
       <Card className="mb-4 border-border p-5">
         <form className="grid gap-4">
-          <FieldGroup className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <input type="hidden" name="filters" value="1" />
+          <FieldGroup className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <Field className="min-w-0">
               <FieldLabel htmlFor="filter-q">チケットを検索</FieldLabel>
               <Input
@@ -158,19 +177,6 @@ export default async function Tickets({
                 ))}
               </NativeSelect>
             </Field>
-            <Field className="min-w-0">
-              <FieldLabel htmlFor="filter-sort">並び順</FieldLabel>
-              <NativeSelect
-                name="sort"
-                id="filter-sort"
-                defaultValue={filter.sort ?? "priority"}
-              >
-                <NativeSelectOption value="priority">
-                  優先度順
-                </NativeSelectOption>
-                <NativeSelectOption value="due">期限順</NativeSelectOption>
-              </NativeSelect>
-            </Field>
           </FieldGroup>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -186,7 +192,9 @@ export default async function Tickets({
                   key={key}
                   name={key}
                   value="1"
-                  defaultChecked={Boolean(filter[key])}
+                  defaultChecked={
+                    key === "active" ? activeOnly : Boolean(filter[key])
+                  }
                 >
                   {label}
                 </CheckboxField>
@@ -197,14 +205,21 @@ export default async function Tickets({
         </form>
       </Card>
       <TicketTable
+        options={projectOptions}
+        sortByDue={filter.sort === "due"}
         rows={rows.map((item) => ({
           id: item.id,
+          project: item.project,
+          status: item.status,
+          priority: item.priority,
           key: item.key,
           title: item.title,
           type: item.type,
           description: item.description,
           assignees: item.assignees,
           priority_name: item.priority_name,
+          priority_rank: item.priority_rank,
+          due: item.due ? deadlineDate(item.due) : null,
           priority_color: item.priority_color,
           status_name: item.status_name,
           status_color: item.status_color,

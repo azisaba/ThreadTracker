@@ -14,7 +14,7 @@ export async function GET(request: NextRequest) {
   if (!user) return new Response(null, { status: 401 });
   const params = request.nextUrl.searchParams;
   try {
-    projectAccess(user, params.get("project") ?? "");
+    await projectAccess(user, params.get("project") ?? "");
   } catch {
     return new Response(null, { status: 404 });
   }

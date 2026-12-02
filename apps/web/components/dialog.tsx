@@ -14,16 +14,32 @@ import {
 export function FormDialog({
   title,
   triggerStyle,
+  triggerIcon,
+  triggerLabel,
+  open,
+  onOpenChange,
   children,
 }: {
   title: string;
   triggerStyle?: CSSProperties;
+  triggerIcon?: ReactNode;
+  triggerLabel?: string;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
   return (
-    <Dialog>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger asChild>
-        <Button style={triggerStyle}>{title}</Button>
+        <Button
+          type="button"
+          style={triggerStyle}
+          size={triggerIcon ? "icon-sm" : "default"}
+          variant={triggerIcon ? "outline" : "default"}
+          aria-label={triggerIcon ? title : undefined}
+        >
+          {triggerIcon ?? triggerLabel ?? title}
+        </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[90vh] overflow-auto bg-white text-slate-900">
         <DialogTitle>{title}</DialogTitle>

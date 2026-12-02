@@ -5,3 +5,6 @@ node_modules/
 *.sqlite*
 next-env.d.ts
 *.sqlite
+.open-next/
+.wrangler/
+.dev.vars*

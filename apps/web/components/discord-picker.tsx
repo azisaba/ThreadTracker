@@ -16,6 +16,7 @@ export function DiscordPicker({
   initial,
   profiles,
   multiple,
+  autoSubmit = true,
 }: {
   id: string;
   project: string;
@@ -23,6 +24,7 @@ export function DiscordPicker({
   initial: string[];
   profiles?: DiscordProfile[];
   multiple: boolean;
+  autoSubmit?: boolean;
 }) {
   const valueInput = useRef<HTMLInputElement>(null);
   const [selected, setSelected] = useState<Choice[]>(
@@ -36,7 +38,7 @@ export function DiscordPicker({
   );
   function choose(next: Choice[]) {
     flushSync(() => setSelected(next));
-    valueInput.current?.form?.requestSubmit();
+    if (autoSubmit) valueInput.current?.form?.requestSubmit();
   }
   const [choices, setChoices] = useState<Choice[]>([]);
   const [query, setQuery] = useState("");

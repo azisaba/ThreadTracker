@@ -1,3 +1,4 @@
+import { Plus } from "lucide-react";
 import { optionColorStyle } from "../../components/option-color";
 import { Field, FieldGroup, FieldLabel } from "../../components/ui/field";
 import { CheckboxField } from "../../components/checkbox-field";
@@ -7,7 +8,15 @@ import {
 } from "../../components/ui/native-select";
 import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
-import { Textarea } from "../../components/ui/textarea";
+import { ProjectFieldDialog } from "../../components/project-field-dialog";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "../../components/ui/table";
 import { Button } from "../../components/ui/button";
 import { redirect } from "next/navigation";
 import {
@@ -165,8 +174,8 @@ export default async function Projects() {
         )}
       </div>
       <div className="grid gap-4">
-        {projects(user).map((project) => {
-          const config = configuration(user, project.id);
+        {(await projects(user)).map(async (project) => {
+          const config = await configuration(user, project.id);
           return (
             <Card className="gap-0 p-5 space-y-5" key={project.id}>
               <h2 className="text-lg font-semibold">
@@ -175,74 +184,125 @@ export default async function Projects() {
                   {project.prefix}
                 </span>
               </h2>
-              <FormDialog title="接頭辞を変更">
-                <form action="/api/tracker" method="post">
-                  <FieldGroup className="gap-3">
-                    <Input
-                      type="hidden"
-                      name="action"
-                      value="rename-project-prefix"
-                    />
-                    <Input type="hidden" name="project" value={project.id} />
-                    <Field>
-                      <FieldLabel htmlFor={`rename-prefix-${project.id}`}>
-                        チケット番号の接頭辞
-                      </FieldLabel>
+              <div className="flex flex-wrap gap-2">
+                <FormDialog title="プロジェクト名を変更">
+                  <form action="/api/tracker" method="post">
+                    <FieldGroup className="gap-3">
                       <Input
-                        id={`rename-prefix-${project.id}`}
-                        name="prefix"
-                        defaultValue={project.prefix}
-                        pattern="[A-Za-z][A-Za-z0-9]{0,11}"
-                        maxLength={12}
-                        required
+                        type="hidden"
+                        name="action"
+                        value="rename-project"
                       />
-                    </Field>
-                    <Button type="submit">保存</Button>
-                  </FieldGroup>
-                </form>
-              </FormDialog>
+                      <Input type="hidden" name="project" value={project.id} />
+                      <Field>
+                        <FieldLabel htmlFor={`rename-project-${project.id}`}>
+                          プロジェクト名
+                        </FieldLabel>
+                        <Input
+                          id={`rename-project-${project.id}`}
+                          name="name"
+                          defaultValue={project.name}
+                          required
+                        />
+                      </Field>
+                      <Button type="submit">保存</Button>
+                    </FieldGroup>
+                  </form>
+                </FormDialog>
+                <FormDialog title="接頭辞を変更">
+                  <form action="/api/tracker" method="post">
+                    <FieldGroup className="gap-3">
+                      <Input
+                        type="hidden"
+                        name="action"
+                        value="rename-project-prefix"
+                      />
+                      <Input type="hidden" name="project" value={project.id} />
+                      <Field>
+                        <FieldLabel htmlFor={`rename-prefix-${project.id}`}>
+                          チケット番号の接頭辞
+                        </FieldLabel>
+                        <Input
+                          id={`rename-prefix-${project.id}`}
+                          name="prefix"
+                          defaultValue={project.prefix}
+                          pattern="[A-Za-z][A-Za-z0-9]{0,11}"
+                          maxLength={12}
+                          required
+                        />
+                      </Field>
+                      <Button type="submit">保存</Button>
+                    </FieldGroup>
+                  </form>
+                </FormDialog>
+              </div>
               <div className="space-y-2">
                 <h3 className="font-medium">Discord 連携先</h3>
-                <ul className="space-y-2 text-sm">
-                  {config.destinations.map((channel) => (
-                    <li
-                      className="flex flex-wrap items-center gap-2"
-                      key={channel.id}
-                    >
-                      <span className="break-all">
-                        {channel.guild} / {channel.id} ·{" "}
-                        {channel.external ? "外部用" : "内部用"}
-                        {channel.forum ? " · フォーラム" : ""}
-                      </span>
-                      <FormDialog title="連携先を削除">
-                        <form
-                          className="grid gap-3"
-                          action="/api/tracker"
-                          method="post"
+                <Table aria-label="Discord 連携先">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead scope="col">サーバー ID</TableHead>
+                      <TableHead scope="col">チャンネル ID</TableHead>
+                      <TableHead scope="col">用途</TableHead>
+                      <TableHead scope="col">フォーラム</TableHead>
+                      <TableHead scope="col">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {config.destinations.map((channel) => (
+                      <TableRow key={channel.id}>
+                        <TableCell>{channel.guild}</TableCell>
+                        <TableCell>{channel.id}</TableCell>
+                        <TableCell>
+                          {channel.external ? "外部用" : "内部用"}
+                        </TableCell>
+                        <TableCell>{channel.forum ? "はい" : "—"}</TableCell>
+                        <TableCell>
+                          <FormDialog title="連携先を削除">
+                            <form
+                              className="grid gap-3"
+                              action="/api/tracker"
+                              method="post"
+                            >
+                              <Input
+                                type="hidden"
+                                name="action"
+                                value="remove-destination"
+                              />
+                              <Input
+                                type="hidden"
+                                name="project"
+                                value={project.id}
+                              />
+                              <Input
+                                type="hidden"
+                                name="id"
+                                value={channel.id}
+                              />
+                              <p>
+                                チャンネル {channel.id}{" "}
+                                の登録を削除します。この連携先からの自動起票や、新規チケットの紐づけが停止します。既存チケットの紐づけは維持されます。
+                              </p>
+                              <Button type="submit" variant="destructive">
+                                削除する
+                              </Button>
+                            </form>
+                          </FormDialog>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                    {config.destinations.length === 0 && (
+                      <TableRow>
+                        <TableCell
+                          colSpan={5}
+                          className="text-muted-foreground"
                         >
-                          <Input
-                            type="hidden"
-                            name="action"
-                            value="remove-destination"
-                          />
-                          <Input
-                            type="hidden"
-                            name="project"
-                            value={project.id}
-                          />
-                          <Input type="hidden" name="id" value={channel.id} />
-                          <p>
-                            チャンネル {channel.id}{" "}
-                            の登録を削除します。この連携先からの自動起票や、新規チケットの紐づけが停止します。既存チケットの紐づけは維持されます。
-                          </p>
-                          <Button type="submit" variant="destructive">
-                            削除する
-                          </Button>
-                        </form>
-                      </FormDialog>
-                    </li>
-                  ))}
-                </ul>
+                          Discord 連携先がありません。
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
                 <FormDialog title="連携先を追加">
                   <form
                     className="grid gap-3"
@@ -280,9 +340,19 @@ export default async function Projects() {
                   className="space-y-2 border-t border-slate-100 pt-3"
                   key={kind}
                 >
-                  <h3 className="font-medium">
-                    {kind === "status" ? "ステータス" : "優先度"}
-                  </h3>
+                  <div className="flex items-center gap-2">
+                    <h3 className="font-medium">
+                      {kind === "status" ? "ステータス" : "優先度"}
+                    </h3>
+                    <FormDialog
+                      title={
+                        kind === "status" ? "ステータスを追加" : "優先度を追加"
+                      }
+                      triggerIcon={<Plus aria-hidden />}
+                    >
+                      <OptionForm project={project.id} kind={kind} />
+                    </FormDialog>
+                  </div>
                   <ul className="flex flex-wrap gap-2">
                     {config.options
                       .filter((option) => option.kind === kind)
@@ -301,79 +371,57 @@ export default async function Projects() {
                         </li>
                       ))}
                   </ul>
-                  <FormDialog title="項目を追加">
-                    <OptionForm project={project.id} kind={kind} />
-                  </FormDialog>
                 </div>
               ))}
               <div className="space-y-2 border-t border-slate-100 pt-3">
-                <h3 className="font-medium">カスタムフィールド</h3>
-                <ul>
-                  {config.fields.map((field) => (
-                    <li key={field.id}>
-                      {field.name} · {field.kind}
-                    </li>
-                  ))}
-                </ul>
-                <FormDialog title="フィールドを追加">
-                  <form
-                    className="grid gap-3"
-                    action="/api/tracker"
-                    method="post"
-                  >
-                    <FieldGroup className="gap-3">
-                      <Input type="hidden" name="action" value="field" />
-                      <Input type="hidden" name="project" value={project.id} />
-                      <Field>
-                        <FieldLabel htmlFor={`custom-field-name-${project.id}`}>
-                          名前
-                        </FieldLabel>
-                        <Input
-                          id={`custom-field-name-${project.id}`}
-                          name="name"
-                          required
-                        />
-                      </Field>
-                      <Field>
-                        <FieldLabel htmlFor={`custom-field-kind-${project.id}`}>
-                          型
-                        </FieldLabel>
-                        <NativeSelect
-                          id={`custom-field-kind-${project.id}`}
-                          name="kind"
+                <div className="flex items-center gap-2">
+                  <h3 className="font-medium">カスタムフィールド</h3>
+                  <ProjectFieldDialog project={project.id} kinds={fieldKinds} />
+                </div>
+                <Table aria-label="カスタムフィールド">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead scope="col">名前</TableHead>
+                      <TableHead scope="col">型</TableHead>
+                      <TableHead scope="col">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {config.fields.map((field) => (
+                      <TableRow key={field.id}>
+                        <TableCell className="whitespace-normal break-words">
+                          {field.name}
+                        </TableCell>
+                        <TableCell>{field.kind}</TableCell>
+                        <TableCell>
+                          <div className="flex gap-2">
+                            <ProjectFieldDialog
+                              project={project.id}
+                              kinds={fieldKinds}
+                              field={field}
+                            />
+                            <ProjectFieldDialog
+                              project={project.id}
+                              kinds={fieldKinds}
+                              field={field}
+                              remove
+                            />
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                    {config.fields.length === 0 && (
+                      <TableRow>
+                        <TableCell
+                          colSpan={3}
+                          className="text-muted-foreground"
                         >
-                          {fieldKinds.map((kind, index) => (
-                            <NativeSelectOption key={kind} value={kind}>
-                              {
-                                [
-                                  "文字列",
-                                  "文字列の単一選択",
-                                  "文字列の複数選択",
-                                  "単一ユーザー選択",
-                                  "複数ユーザー選択",
-                                  "単一ロール選択",
-                                  "複数ロール選択",
-                                ][index]
-                              }
-                            </NativeSelectOption>
-                          ))}
-                        </NativeSelect>
-                      </Field>
-                      <Field>
-                        <FieldLabel
-                          htmlFor={`custom-field-choices-${project.id}`}
-                        >
-                          文字列の選択肢（1 行に 1 件）
-                        </FieldLabel>
-                        <Textarea
-                          id={`custom-field-choices-${project.id}`}
-                          name="choices"
-                        />
-                      </Field>
-                      <Button type="submit">追加</Button>
-                    </FieldGroup>
-                  </form>
-                </FormDialog>
+                          カスタムフィールドがありません。
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
               </div>
             </Card>
           );

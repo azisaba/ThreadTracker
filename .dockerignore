@@ -12,3 +12,7 @@
 **/*.tsbuildinfo
 **/next-env.d.ts
 .tt-*
+
+**/.open-next
+**/.wrangler
+**/.dev.vars*

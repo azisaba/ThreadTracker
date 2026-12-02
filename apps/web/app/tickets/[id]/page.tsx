@@ -76,13 +76,13 @@ export default async function Detail({
   const { id: reference } = await params;
   let ticket;
   try {
-    ticket = getTicketByReference(user, reference);
+    ticket = await getTicketByReference(user, reference);
   } catch {
     notFound();
   }
   const id = ticket.id;
-  const config = configuration(user, ticket.project);
-  const activity = activities(user, id);
+  const config = await configuration(user, ticket.project);
+  const activity = await activities(user, id);
   const assignees = JSON.parse(ticket.assignees) as string[];
   const forwardUnavailable =
     !ticket.channel || !ticket.link

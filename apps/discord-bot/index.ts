@@ -10,14 +10,18 @@ import {
   SlashCommandBuilder,
 } from "discord.js";
 import {
-  activeNotification,
   activityBody,
   deadlineDate,
+  discordGuildIds,
+  type Actor,
+} from "@threadtracker/core";
+
+import {
+  activeNotification,
   completeNotification,
   configuration,
   createForumTicket,
   destination,
-  discordGuildIds,
   getTicket,
   ingestMessage,
   linkTicket,
@@ -28,8 +32,7 @@ import {
   ticketAt,
   tickets,
   unlinkTicket,
-  type Actor,
-} from "@threadtracker/core";
+} from "./tracker-api.ts";
 
 const token = process.env.DISCORD_BOT_TOKEN;
 const guildId = process.env.DISCORD_GUILD_ID;
@@ -103,16 +106,16 @@ async function deliver() {
   if (sending) return;
   sending = true;
   try {
-    for (const item of pending()) {
+    for (const item of await pending()) {
       try {
         const channel = await client.channels.fetch(item.channel);
-        const targetGuild = ticketAt(item.channel)?.channel_guild;
+        const targetGuild = (await ticketAt(item.channel))?.channel_guild;
         if (
           !targetGuild ||
           !allowedGuilds.has(targetGuild) ||
-          !activeNotification(item)
+          !(await activeNotification(item))
         ) {
-          completeNotification(item, false);
+          await completeNotification(item, false);
           continue;
         }
         if (!channel?.isSendable()) throw new Error("Channel is not sendable");
@@ -147,10 +150,10 @@ async function deliver() {
           nonce: String(item.id),
           enforceNonce: true,
         });
-        completeNotification(item, true);
+        await completeNotification(item, true);
       } catch (error) {
         console.error("Delivery failed", item.id, error);
-        retryNotification(item);
+        await retryNotification(item);
       }
     }
   } finally {
@@ -183,10 +186,10 @@ client.on(Events.ThreadCreate, async (thread, newlyCreated) => {
   if (!newlyCreated || !thread.parentId || !allowedGuilds.has(thread.guild.id))
     return;
   try {
-    if (!destination(thread.parentId)?.forum) return;
+    if (!(await destination(thread.parentId))?.forum) return;
     const starter = await thread.fetchStarterMessage();
     if (starter && !starter.author.bot)
-      createForumTicket(
+      await createForumTicket(
         thread.parentId,
         thread.id,
         starter.author.id,
@@ -199,7 +202,7 @@ client.on(Events.ThreadCreate, async (thread, newlyCreated) => {
   }
 });
 
-client.on(Events.MessageCreate, (message) => {
+client.on(Events.MessageCreate, async (message) => {
   if (
     !message.guildId ||
     !allowedGuilds.has(message.guildId) ||
@@ -212,10 +215,10 @@ client.on(Events.MessageCreate, (message) => {
     if (
       channel.isThread() &&
       channel.parentId &&
-      destination(channel.parentId)?.forum
+      (await destination(channel.parentId))?.forum
     ) {
       if (message.id === channel.id) {
-        createForumTicket(
+        await createForumTicket(
           channel.parentId,
           channel.id,
           message.author.id,
@@ -226,7 +229,7 @@ client.on(Events.MessageCreate, (message) => {
         return;
       }
     }
-    ingestMessage(
+    await ingestMessage(
       message.channelId,
       message.id,
       message.author.id,
@@ -247,13 +250,15 @@ client.on(Events.InteractionCreate, async (interaction) => {
       !interaction.member
     )
       throw new Error("対象のサーバー内で実行してください");
-    const linked = ticketAt(interaction.channelId);
+    const name = interaction.commandName;
+    if (interaction.isChatInputCommand() && name !== "summary")
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const linked = await ticketAt(interaction.channelId);
     const ticket =
       linked?.channel_guild === interaction.guildId ? linked : undefined;
-    const name = interaction.commandName;
-    if (!interaction.isAutocomplete()) {
+    if (interaction.isChatInputCommand() && name === "summary") {
       if (name === "summary" && ticket?.external) {
-        const summary = publicSummary(ticket);
+        const summary = await publicSummary(ticket);
         await interaction.reply({
           embeds: [
             {
@@ -299,13 +304,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
           await interaction.respond([]);
           return;
         }
-        const target = destination(
+        const target = await destination(
           channel.id,
           channel.isThread() ? channel.parentId : null,
         );
         const candidates =
           target?.guild === interaction.guildId
-            ? tickets(actor).filter(
+            ? (await tickets(actor)).filter(
                 (item) =>
                   item.project === target.project &&
                   !item.channel &&
@@ -322,7 +327,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         );
         return;
       }
-      const config = ticket ? configuration(actor, ticket.project) : null;
+      const config = ticket ? await configuration(actor, ticket.project) : null;
       let choices: { name: string; value: string }[] = [];
       if (config && (name === "status" || name === "priority")) {
         choices = config.options
@@ -399,7 +404,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
     if (name === "due-tickets") {
-      const lines = tickets(actor)
+      const lines = (await tickets(actor))
         .filter((item) => item.channel && item.due && !item.done)
         .sort((left, right) => left.due!.localeCompare(right.due!))
         .slice(0, 10)
@@ -423,7 +428,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         !channel.isTextBased()
       )
         throw new Error("テキストチャンネルかスレッドを指定してください");
-      linkTicket(
+      await linkTicket(
         actor,
         interaction.options.getString("id", true),
         channel.id,
@@ -433,9 +438,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
     } else {
       if (!ticket)
         throw new Error("連携済みのチャンネルまたはスレッドで実行してください");
-      const current = getTicket(actor, ticket.id);
+      const current = await getTicket(actor, ticket.id);
       if (name === "summary") {
-        const summary = publicSummary(current);
+        const summary = await publicSummary(current);
         await interaction.editReply({
           embeds: [
             {
@@ -456,10 +461,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
         return;
       }
       if (name === "unlink-ticket")
-        unlinkTicket(actor, current.id, interaction.channelId);
+        await unlinkTicket(actor, current.id, interaction.channelId);
       else if (name === "assign") {
         if (interaction.options.getBoolean("clear")) {
-          setTicket(
+          await setTicket(
             actor,
             current.id,
             "assignees",
@@ -512,7 +517,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
             ...actor,
             roles: [...member.roles.cache.keys()],
           };
-          setTicket(
+          await setTicket(
             updatedActor,
             current.id,
             "assignees",
@@ -539,7 +544,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         return;
       } else if (name === "set") {
         const fieldId = interaction.options.getString("field", true);
-        const field = configuration(actor, current.project).fields.find(
+        const field = (await configuration(actor, current.project)).fields.find(
           (item) => item.id === fieldId,
         );
         const raw = interaction.options.getString("value", true);
@@ -553,7 +558,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
             throw new Error("選択値が無効です");
           value = parsed;
         }
-        setTicket(
+        await setTicket(
           actor,
           current.id,
           "fields",
@@ -564,7 +569,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       } else {
         const key = names.find(([command]) => command === name)?.[2];
         if (!key) throw new Error("不明なコマンド");
-        setTicket(
+        await setTicket(
           actor,
           current.id,
           key,

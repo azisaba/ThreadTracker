@@ -2,46 +2,51 @@
 
 機能仕様は [SPEC.md](SPEC.md)、Web と Bot の構成は [ARCHITECTURE.md](ARCHITECTURE.md) を参照してください。
 
-## 起動
+## Web を Cloudflare Workers にデプロイ
 
-Node.js で直接起動する場合は Node.js 24 と npm が必要です。Web と Bot を同じホストで動かし、両方から書き込めるローカルディスク上の SQLite ファイルを `DATABASE_PATH` で指定します。親ディレクトリを用意すると、初回アクセス時に DB スキーマが適用されます。Bot は 1 プロセスで実行してください。
+Web 画面、Discord OAuth、HTTP API は OpenNext で Cloudflare Workers 上にデプロイします。D1 のバインディングは `apps/web/wrangler.jsonc` に設定済みです。
 
-Discord アプリで `APP_URL/api/auth/callback` を実際の URL に置き換えて OAuth2 のリダイレクト URI に登録します。対象サーバーに Bot とアプリコマンドをインストールし、連携先の閲覧・メッセージ履歴の取得・メッセージと Embed の送信に必要な権限を設定します。Developer Portal の Bot 設定で Message Content Intent を有効にします。
+- データベース名は `threadtracker`、ID は `709cc976-84e8-4f4d-862d-0c35cfa385e1` です。
+- Worker の環境変数に `APP_URL`（公開 HTTPS URL）、`DISCORD_CLIENT_ID`、`DISCORD_GUILD_ID`、`DISCORD_EXTERNAL_GUILD_IDS`、`PROJECT_CREATOR_ROLE_IDS` を設定します。
+- Web の Discord 所属・ロール確認が成功した結果は、同じ Worker インスタンス内でデフォルト 600 秒キャッシュします。Worker の環境変数 `DISCORD_ACTOR_CACHE_TTL_SECONDS` に秒数を指定できます。未設定や無効な値では 600 秒、`0` では成功結果を再利用しません。Discord 側でロールを変更した場合、反映まで最長で設定した秒数かかります。
+- Worker のシークレットに `DISCORD_CLIENT_SECRET`、`DISCORD_BOT_TOKEN`、`SESSION_SECRET`、`BOT_API_TOKEN` を設定します。セッションと Bot API に使う別々の秘密値は `openssl rand -hex 32` で生成できます。
+- Discord アプリの OAuth2 リダイレクト URI に `<APP_URL>/api/auth/callback` を登録します。
 
-`DISCORD_GUILD_ID` に内部サーバーの ID、`DISCORD_EXTERNAL_GUILD_IDS` に外部サーバーの ID をカンマ区切りで指定します。同じ Bot をすべての対象サーバーに招待してください。操作権限と Web ログインは内部サーバーの所属・ロールで判定します。プロジェクト設定で各サーバーのチャンネル ID を指定でき、外部サーバーのチャンネルは「外部用」として登録します。
-
-`.env.example` を `.env` にコピーして値を埋めます。セッション用の秘密値は `openssl rand -hex 32` で生成でき、作成権限のロール ID はカンマ区切りで指定できます。Web のサーバー側も Discord のユーザー・ロール候補取得に Bot トークンを使います。
-
-### Docker Compose
-
-```sh
-docker compose up -d --build
-docker compose logs -f web bot
-```
-
-Web は既定でホストの 3000 番ポートに公開されます。`WEB_PORT` を設定する場合は、`APP_URL` と Discord の OAuth リダイレクト URI も実際にアクセスする URL に合わせてください。
-
-Web と Bot は、永続ボリューム `threadtracker-data` 上の `/data/threadtracker.sqlite` を共有します。Compose では `.env` の `DATABASE_PATH` よりコンテナ内のパスが優先されます。既存データを引き継ぐ場合は、初回起動前に SQLite のバックアップをボリュームに取り込んでください。たとえば、既存の Web と Bot を停止し、リポジトリ直下の `threadtracker.sqlite` を移す場合は以下のようにします。
-
-```sh
-sqlite3 threadtracker.sqlite ".backup /tmp/threadtracker-backup.sqlite"
-docker compose build bot
-docker compose run --rm -T --no-deps bot sh -c 'set -C; cat > "$DATABASE_PATH"' < /tmp/threadtracker-backup.sqlite
-```
-
-### Node.js で直接起動
+Node.js 24 と npm を使います。初回に D1 へスキーマを適用します。既存 DB を引き継ぐ場合は、Worker と Bot を起動する前に次節のインポートも行います。
 
 ```sh
 npm ci
-set -a
-. ./.env
-set +a
-npm run web
+cd apps/web
+npx wrangler d1 migrations apply threadtracker --remote
+npm run cf:build
+npm run cf:deploy
 ```
 
-別の端末で同じ環境変数を読み込み、`npm run bot` を実行します。本番用の Web は `npm run build` の後に `npm run start -w apps/web` で起動します。公開環境の `APP_URL` には HTTPS の URL を指定してください。
+ローカル開発では `apps/web` で `npx wrangler d1 migrations apply threadtracker --local` を実行し、Web 用環境変数を `apps/web/.env.local` に設定して `npm run dev` を実行します。
 
-Discord でプロジェクト作成権限のロールを取得し、Web の「プロジェクト」から運用ロール ID を指定して作成します。連携先のチャンネル ID を登録し、閲覧者に応じて外部用を設定します。フォーラムを登録すると新規投稿が自動で起票されます。手動連携は、登録したチャンネルまたはそのスレッドで `/link-ticket` を使います。
+### 既存 SQLite から移行
+
+旧 Web と Bot の書き込みを止め、SQLite のバックアップを取得します。採番済みのスキーマバージョン 5 のバックアップから、プロジェクト、チケット、履歴、通知キューを SQL に変換します。スキーマを適用した空の D1 に一度だけ取り込んでください。
+
+```sh
+sqlite3 /path/to/threadtracker.sqlite ".backup /tmp/threadtracker-backup.sqlite"
+node scripts/export-d1.mjs /tmp/threadtracker-backup.sqlite > /tmp/threadtracker-data.sql
+cd apps/web
+npx wrangler d1 execute threadtracker --remote --file=/tmp/threadtracker-data.sql
+```
+
+### Discord Bot を起動
+
+Bot は Cloudflare 外で 1 プロセス動かします。`.env.example` を参考に `.env` に `DISCORD_BOT_TOKEN`、`DISCORD_GUILD_ID`、必要に応じて `DISCORD_EXTERNAL_GUILD_IDS` を設定します。Worker の URL を `APP_URL` に指定し、Worker と同じ `BOT_API_TOKEN` を設定します。Bot はこのトークンで Worker の Bot 専用 API を呼び出します。
+
+```sh
+docker compose up -d --build bot
+docker compose logs -f bot
+```
+
+Node.js で直接動かす場合は `node --env-file=.env apps/discord-bot/index.ts` を実行します。
+
+Bot とアプリコマンドを対象サーバーにインストールし、連携先で閲覧・メッセージ履歴の取得・メッセージと Embed の送信に必要な権限を付けます。Developer Portal の Bot 設定で Message Content Intent を有効にします。操作権限と Web ログインは内部サーバーの所属・ロールで判定します。
 
 ## HTTP API
 

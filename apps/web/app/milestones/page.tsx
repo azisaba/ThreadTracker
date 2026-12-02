@@ -75,7 +75,7 @@ export default async function Milestones() {
     <>
       <h1 className="mb-5 text-2xl font-bold">マイルストーン</h1>
       <div className="grid gap-4">
-        {projects(user).map((project) => (
+        {(await projects(user)).map(async (project) => (
           <Card className="gap-0 p-5 space-y-3" key={project.id}>
             <div className="flex items-center justify-between">
               <h2 className="font-semibold">{project.name}</h2>
@@ -83,7 +83,7 @@ export default async function Milestones() {
                 <MilestoneForm project={project.id} />
               </FormDialog>
             </div>
-            {configuration(user, project.id).milestones.map((item) => (
+            {(await configuration(user, project.id)).milestones.map((item) => (
               <div
                 className="flex flex-wrap items-center gap-4 border-t border-slate-100 py-3"
                 key={item.id}

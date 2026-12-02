@@ -1,4 +1,4 @@
-name: Publish container images
+name: Publish Bot container image
 
 on:
   push:
@@ -15,12 +15,7 @@ concurrency:
 
 jobs:
   publish:
-    name: Publish ${{ matrix.target }}
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [web, bot]
 
     steps:
       - uses: actions/checkout@v6
@@ -33,14 +28,12 @@ jobs:
         run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
       - name: Build and push image
-        env:
-          TARGET: ${{ matrix.target }}
         shell: bash
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}-$TARGET"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-bot"
           tag="sha-$GITHUB_SHA"
 
-          docker build --target "$TARGET" \
+          docker build --target bot \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --tag "$image:$tag" .
