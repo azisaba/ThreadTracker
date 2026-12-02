@@ -2,7 +2,7 @@
 
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { DiscordProfile } from "../discord-profiles";
 import { DiscordAvatar } from "./discord-avatar";
@@ -15,6 +15,7 @@ export function DiscordPicker({
   kind,
   initial,
   profiles,
+  profilesPromise,
   multiple,
   autoSubmit = true,
 }: {
@@ -23,6 +24,7 @@ export function DiscordPicker({
   kind: "user" | "role";
   initial: string[];
   profiles?: DiscordProfile[];
+  profilesPromise?: Promise<Map<string, DiscordProfile>>;
   multiple: boolean;
   autoSubmit?: boolean;
 }) {
@@ -36,6 +38,20 @@ export function DiscordPicker({
         },
     ),
   );
+  const [loadedProfiles, setLoadedProfiles] =
+    useState<Map<string, DiscordProfile>>();
+  useEffect(() => {
+    let active = true;
+    void profilesPromise?.then(
+      (result) => {
+        if (active) setLoadedProfiles(result);
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [profilesPromise]);
   function choose(next: Choice[]) {
     flushSync(() => setSelected(next));
     if (autoSubmit) valueInput.current?.form?.requestSubmit();
@@ -67,21 +83,27 @@ export function DiscordPicker({
         value={selected.map((option) => option.id).join(",")}
       />
       <div className="flex flex-wrap gap-2">
-        {selected.map((option) => (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="rounded bg-slate-100 px-2 py-1 text-xs"
-            key={option.id}
-            onClick={() =>
-              choose(selected.filter((item) => item.id !== option.id))
-            }
-          >
-            {kind === "user" && <DiscordAvatar profile={option} />}
-            {option.name} ×
-          </Button>
-        ))}
+        {selected.map((option) => {
+          const profile =
+            kind === "user" && option.name === "Discord ユーザー"
+              ? (loadedProfiles?.get(option.id) ?? option)
+              : option;
+          return (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="rounded bg-slate-100 px-2 py-1 text-xs"
+              key={option.id}
+              onClick={() =>
+                choose(selected.filter((item) => item.id !== option.id))
+              }
+            >
+              {kind === "user" && <DiscordAvatar profile={profile} />}
+              {profile.name} ×
+            </Button>
+          );
+        })}
       </div>
       <div className="flex gap-2">
         <Input

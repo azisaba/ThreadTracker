@@ -13,6 +13,7 @@ import { Badge } from "./ui/badge";
 import { optionColorStyle } from "./option-color";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import type { DiscordProfile } from "../discord-profiles";
 import { DiscordPicker } from "./discord-picker";
 import { TicketTypeBadge, ticketTypeChoices } from "./ticket-type-badge";
 import { TicketTypeSelect } from "./ticket-type-select";
@@ -38,6 +39,7 @@ export function TicketGridEditForm({
   row,
   project,
   options,
+  assigneeProfiles,
   onSave,
   onCancel,
 }: {
@@ -45,6 +47,7 @@ export function TicketGridEditForm({
   row?: Row;
   project: string;
   options: ProjectOptions;
+  assigneeProfiles?: Promise<Map<string, DiscordProfile>>;
   onSave: (value: string) => void;
   onCancel?: () => void;
 }) {
@@ -84,6 +87,7 @@ export function TicketGridEditForm({
           initial={JSON.parse(row?.assignees ?? "[]")}
           multiple
           autoSubmit={false}
+          profilesPromise={assigneeProfiles}
         />
       ) : (
         <select
@@ -194,10 +198,12 @@ export function TicketGridCellEditor({
   stopEditing,
   field,
   options,
+  assigneeProfiles,
   save,
 }: CustomCellEditorProps<Row> & {
   field: EditField;
   options: ProjectOptions;
+  assigneeProfiles: Promise<Map<string, DiscordProfile>>;
   save: (rows: Row[], field: EditField, value: string) => Promise<void>;
 }) {
   function commit(value: string) {
@@ -251,6 +257,7 @@ export function TicketGridCellEditor({
         row={data}
         project={data.project}
         options={options}
+        assigneeProfiles={assigneeProfiles}
         onSave={commit}
         onCancel={() => stopEditing()}
       />

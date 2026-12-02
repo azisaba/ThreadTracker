@@ -267,7 +267,7 @@ export function TicketTable({
       cellEditorPopup: true,
       cellEditorPopupPosition:
         field === "title" || field === "assignees" ? "over" : "under",
-      cellEditorParams: { field, options, save },
+      cellEditorParams: { field, options, assigneeProfiles, save },
       suppressKeyboardEvent: ({ editing, event }) =>
         editing && event.key !== "Escape" && event.key !== "Tab",
       cellClass: "cursor-pointer",
@@ -404,7 +404,7 @@ export function TicketTable({
         tooltipField: "description",
       },
     ];
-  }, [options, profiles, refreshing, save, sortByDue]);
+  }, [assigneeProfiles, options, profiles, refreshing, save, sortByDue]);
 
   return (
     <section aria-label="チケット一覧" className="min-w-0">
