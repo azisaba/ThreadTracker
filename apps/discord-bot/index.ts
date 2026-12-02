@@ -372,6 +372,7 @@ async function showNewTicket(
   ]);
   if (
     !channel ||
+    channel.isDMBased() ||
     channel.type === ChannelType.GuildForum ||
     !channel.isTextBased()
   )
@@ -406,6 +407,7 @@ async function showNewTicket(
             .setCustomId("title")
             .setStyle(TextInputStyle.Short)
             .setMaxLength(256)
+            .setValue(channel.name.slice(0, 256))
             .setRequired(true),
         ),
       new LabelBuilder()
