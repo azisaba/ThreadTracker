@@ -148,12 +148,14 @@ async function fetchDiscordActor(
 ): Promise<Actor | null> {
   let retryAt: number | undefined;
   for (let attempt = 0; attempt < 2; attempt++) {
+    const startedAt = Date.now();
+    const signal = AbortSignal.timeout(4_000);
     const response = await fetch(
       `https://discord.com/api/v10/users/@me/guilds/${guild}/member`,
       {
         headers: { Authorization: `Bearer ${token}` },
         cache: "no-store",
-        signal: AbortSignal.timeout(4_000),
+        signal,
       },
     ).catch(() => null);
 
@@ -171,6 +173,25 @@ async function fetchDiscordActor(
     if (response?.status === 429) {
       retryAt = Date.now() + (Number.isFinite(wait) && wait > 0 ? wait : 1_000);
     }
+    const reason = response
+      ? response.ok
+        ? "invalid_member_response"
+        : response.status === 429
+          ? "rate_limited"
+          : "http_error"
+      : signal.aborted
+        ? "timeout"
+        : "network_error";
+    console.warn("Discord member lookup failed", {
+      reason,
+      attempt: attempt + 1,
+      status: response?.status ?? null,
+      elapsedMs: Date.now() - startedAt,
+      retryAfterMs:
+        retryAfter !== null && retryAfter !== undefined && Number.isFinite(wait)
+          ? wait
+          : null,
+    });
     if (attempt === 0) {
       if (!Number.isFinite(wait) || wait < 0 || wait > 2_000) break;
       await delay(wait);
