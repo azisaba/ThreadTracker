@@ -209,6 +209,36 @@ export default async function Projects() {
                     </FieldGroup>
                   </form>
                 </FormDialog>
+                <FormDialog title="運用ロール ID を変更">
+                  <form action="/api/tracker" method="post">
+                    <FieldGroup className="gap-3">
+                      <Input
+                        type="hidden"
+                        name="action"
+                        value="update-project-roles"
+                      />
+                      <Input type="hidden" name="project" value={project.id} />
+                      <Field>
+                        <FieldLabel htmlFor={`project-roles-${project.id}`}>
+                          運用ロール ID
+                        </FieldLabel>
+                        <Input
+                          id={`project-roles-${project.id}`}
+                          name="roles"
+                          defaultValue={(
+                            JSON.parse(project.roles) as string[]
+                          ).join(", ")}
+                          required
+                        />
+                        <p className="text-sm text-muted-foreground">
+                          複数の ID
+                          はカンマで区切ってください。保存後は、指定したロールのいずれかを持つメンバーがアクセスできます。
+                        </p>
+                      </Field>
+                      <Button type="submit">保存</Button>
+                    </FieldGroup>
+                  </form>
+                </FormDialog>
                 <FormDialog title="接頭辞を変更">
                   <form action="/api/tracker" method="post">
                     <FieldGroup className="gap-3">

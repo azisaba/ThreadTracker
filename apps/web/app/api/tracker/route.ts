@@ -22,6 +22,7 @@ import {
   saveOption,
   setTicket,
   tickets,
+  updateProjectRoles,
 } from "@threadtracker/core";
 
 function bearer(request: NextRequest) {
@@ -97,6 +98,16 @@ export async function POST(request: NextRequest) {
         break;
       case "rename-project":
         await renameProject(user, project, value("name"));
+        path = "/projects";
+        break;
+      case "update-project-roles":
+        await updateProjectRoles(
+          user,
+          project,
+          value("roles")
+            .split(/[\s,]+/)
+            .filter(Boolean),
+        );
         path = "/projects";
         break;
       case "rename-project-prefix":

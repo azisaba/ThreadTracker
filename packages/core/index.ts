@@ -133,6 +133,26 @@ export async function renameProject(actor: Actor, id: string, name: string) {
     .run(trimmed, id);
 }
 
+export async function updateProjectRoles(
+  actor: Actor,
+  id: string,
+  roles: string[],
+) {
+  requireThat(
+    roles.length && roles.every((role) => discordId.test(role)),
+    "有効な運用ロール ID を1件以上指定してください",
+  );
+  const updated = JSON.stringify([...new Set(roles)]);
+  await transaction(async () => {
+    const project = await projectAccess(actor, id);
+    if (project.roles !== updated) {
+      db()
+        .prepare("UPDATE projects SET roles = ? WHERE id = ?")
+        .queue(updated, id);
+    }
+  });
+}
+
 export async function renameProjectPrefix(
   actor: Actor,
   id: string,
