@@ -593,7 +593,7 @@ function log(
     .queue(ticket, actor, kind, body, source);
 }
 
-const ticketTypes = new Map([
+export const ticketTypes: ReadonlyMap<string, string> = new Map([
   ["bug", "バグ"],
   ["task", "タスク"],
   ["proposal", "提案"],

@@ -13,7 +13,9 @@ import {
   activityBody,
   deadlineDate,
   discordGuildIds,
+  ticketTypes,
   type Actor,
+  type Ticket,
 } from "@threadtracker/core";
 
 import {
@@ -51,6 +53,7 @@ const client = new Client({
 const names = [
   ["status", "ステータスを設定", "status"],
   ["priority", "優先度を設定", "priority"],
+  ["ticket-type", "チケットのタイプを設定", "type"],
   ["deadline", "期限を設定（YYYY-MM-DD または ISO 8601）", "due"],
   ["milestone", "マイルストーンを設定", "milestone"],
   ["link-ticket", "未連携チケットをこの場所に紐づける", "id"],
@@ -60,13 +63,15 @@ const commands = [
     new SlashCommandBuilder()
       .setName(name)
       .setDescription(description)
-      .addStringOption((option) =>
-        option
-          .setName(key)
-          .setDescription(description)
-          .setRequired(true)
-          .setAutocomplete(name !== "deadline"),
-      ),
+      .addStringOption((option) => {
+        option.setName(key).setDescription(description).setRequired(true);
+        if (key === "type") {
+          return option.addChoices(
+            [...ticketTypes].map(([value, name]) => ({ name, value })),
+          );
+        }
+        return option.setAutocomplete(name !== "deadline");
+      }),
   ),
   new SlashCommandBuilder().setName("summary").setDescription("チケットの概要"),
   new SlashCommandBuilder()
@@ -240,6 +245,84 @@ client.on(Events.MessageCreate, async (message) => {
   }
 });
 
+function mention(id: string, role = false) {
+  return /^\d{17,20}$/.test(id) ? `<@${role ? "&" : ""}${id}>` : id;
+}
+
+async function internalSummary(actor: Actor, ticket: Ticket) {
+  const [summary, config] = await Promise.all([
+    publicSummary(ticket),
+    configuration(actor, ticket.project),
+  ]);
+  const custom = JSON.parse(ticket.fields) as Record<string, string | string[]>;
+  const fields = [
+    { name: "説明", value: ticket.description },
+    { name: "報告者", value: mention(ticket.reporter) },
+    { name: "タイプ", value: ticketTypes.get(ticket.type) ?? ticket.type },
+    { name: "ステータス", value: summary.status },
+    { name: "優先度", value: summary.priority },
+    {
+      name: "担当者",
+      value: (JSON.parse(ticket.assignees) as string[])
+        .map((id) => mention(id))
+        .join("、"),
+    },
+    { name: "期限", value: ticket.due ? deadlineDate(ticket.due) : "" },
+    {
+      name: "マイルストーン",
+      value:
+        config.milestones.find(({ id }) => id === ticket.milestone)?.name ?? "",
+    },
+    ...config.fields.map(({ id, name, kind }) => {
+      const values = [custom[id] ?? []].flat().filter(Boolean);
+      const value = values
+        .map((item) => {
+          if (kind === "user" || kind === "users") return mention(item);
+          if (kind === "role" || kind === "roles") return mention(item, true);
+          return item;
+        })
+        .join("、");
+      return { name, value };
+    }),
+    {
+      name: "Discord の連携先",
+      value: ticket.channel ? `<#${ticket.channel}>` : "",
+    },
+  ];
+
+  const title = `${ticket.key} · ${ticket.title}`.slice(0, 256);
+  const embeds = [{ title, fields: [] as { name: string; value: string }[] }];
+  let size = title.length;
+  for (const { name, value } of fields) {
+    const label = name.slice(0, 256);
+    const chunks: string[] = [];
+    let chunk = "";
+    // Keep mentions and Unicode characters intact when splitting long values.
+    for (const part of (value.trim() ? value : "未設定").match(
+      /<[@#]&?\d{17,20}>|[\s\S]/gu,
+    ) ?? []) {
+      if (chunk.length + part.length > 1024) {
+        chunks.push(chunk);
+        chunk = "";
+      }
+      chunk += part;
+    }
+    chunks.push(chunk);
+    for (const value of chunks) {
+      const length = label.length + value.length;
+      let embed = embeds[embeds.length - 1];
+      if (embed.fields.length >= 25 || size + length > 6000) {
+        embed = { title, fields: [] };
+        embeds.push(embed);
+        size = title.length;
+      }
+      embed.fields.push({ name: label, value });
+      size += length;
+    }
+  }
+  return embeds;
+}
+
 client.on(Events.InteractionCreate, async (interaction) => {
   if (!(interaction.isChatInputCommand() || interaction.isAutocomplete()))
     return;
@@ -257,7 +340,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     const ticket =
       linked?.channel_guild === interaction.guildId ? linked : undefined;
     if (interaction.isChatInputCommand() && name === "summary") {
-      if (name === "summary" && ticket?.external) {
+      if (ticket && (ticket.external || interaction.guildId !== guildId)) {
         const summary = await publicSummary(ticket);
         await interaction.reply({
           embeds: [
@@ -440,24 +523,18 @@ client.on(Events.InteractionCreate, async (interaction) => {
         throw new Error("連携済みのチャンネルまたはスレッドで実行してください");
       const current = await getTicket(actor, ticket.id);
       if (name === "summary") {
-        const summary = await publicSummary(current);
+        const [first, ...rest] = await internalSummary(actor, current);
         await interaction.editReply({
-          embeds: [
-            {
-              title: `${current.key} · ${current.title}`.slice(0, 256),
-              description: current.description.slice(0, 4000) || "説明なし",
-              fields: [
-                { name: "ステータス", value: summary.status.slice(0, 1024) },
-                { name: "優先度", value: summary.priority.slice(0, 1024) },
-                {
-                  name: "期限",
-                  value: current.due ? deadlineDate(current.due) : "未設定",
-                },
-              ],
-            },
-          ],
+          embeds: [first],
           allowedMentions: noMentions,
         });
+        for (const embed of rest) {
+          await interaction.followUp({
+            embeds: [embed],
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: noMentions,
+          });
+        }
         return;
       }
       if (name === "unlink-ticket")
