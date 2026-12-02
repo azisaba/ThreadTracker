@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   ActionRowBuilder,
   ComponentType,
@@ -8,6 +9,14 @@ import {
   GatewayIntentBits,
   MessageFlags,
   SlashCommandBuilder,
+  LabelBuilder,
+  ModalBuilder,
+  StringSelectMenuBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  type AutocompleteInteraction,
+  type ChatInputCommandInteraction,
+  type ModalSubmitInteraction,
 } from "discord.js";
 import {
   activityBody,
@@ -23,6 +32,8 @@ import {
   completeNotification,
   configuration,
   createForumTicket,
+  createLinkedTicket,
+  newTicketProject,
   destination,
   getTicket,
   ingestMessage,
@@ -73,6 +84,9 @@ const commands = [
         return option.setAutocomplete(name !== "deadline");
       }),
   ),
+  new SlashCommandBuilder()
+    .setName("new-ticket")
+    .setDescription("この場所からチケットを起票する"),
   new SlashCommandBuilder().setName("summary").setDescription("チケットの概要"),
   new SlashCommandBuilder()
     .setName("unlink-ticket")
@@ -323,6 +337,132 @@ async function internalSummary(actor: Actor, ticket: Ticket) {
   return embeds;
 }
 
+async function actorForInteraction(
+  interaction:
+    | ChatInputCommandInteraction
+    | AutocompleteInteraction
+    | ModalSubmitInteraction,
+  internalGuild: string,
+): Promise<Actor> {
+  const member =
+    interaction.guildId === internalGuild
+      ? interaction.member
+      : await (
+          await client.guilds.fetch(internalGuild)
+        ).members.fetch({ user: interaction.user.id, force: true });
+  if (!member)
+    throw new Error("Discord サーバーのメンバー情報を確認できません");
+  return {
+    id: interaction.user.id,
+    guild: internalGuild,
+    roles: Array.isArray(member.roles)
+      ? member.roles
+      : [...member.roles.cache.keys()],
+  };
+}
+
+async function showNewTicket(
+  interaction: ChatInputCommandInteraction,
+  internalGuild: string,
+  guild: string,
+) {
+  const [channel, actor] = await Promise.all([
+    interaction.channel ?? client.channels.fetch(interaction.channelId),
+    actorForInteraction(interaction, internalGuild),
+  ]);
+  if (
+    !channel ||
+    channel.type === ChannelType.GuildForum ||
+    !channel.isTextBased()
+  )
+    throw new Error("テキストチャンネルかスレッドで実行してください");
+  const parent = channel.isThread() ? channel.parentId : null;
+  const project = await newTicketProject(actor, channel.id, parent, guild);
+  const customId = `new-ticket:${randomUUID()}`;
+  const modal = new ModalBuilder()
+    .setCustomId(customId)
+    .setTitle("チケットを起票")
+    .addLabelComponents(
+      new LabelBuilder().setLabel("プロジェクト").setStringSelectMenuComponent(
+        new StringSelectMenuBuilder().setCustomId("project").addOptions({
+          label: project.name.slice(0, 100),
+          value: project.id,
+          default: true,
+        }),
+      ),
+      new LabelBuilder().setLabel("タイプ").setStringSelectMenuComponent(
+        new StringSelectMenuBuilder().setCustomId("type").addOptions(
+          [...ticketTypes].map(([value, label]) => ({
+            value,
+            label,
+            default: value === "task",
+          })),
+        ),
+      ),
+      new LabelBuilder()
+        .setLabel("タイトル")
+        .setTextInputComponent(
+          new TextInputBuilder()
+            .setCustomId("title")
+            .setStyle(TextInputStyle.Short)
+            .setMaxLength(256)
+            .setRequired(true),
+        ),
+      new LabelBuilder()
+        .setLabel("説明")
+        .setTextInputComponent(
+          new TextInputBuilder()
+            .setCustomId("description")
+            .setStyle(TextInputStyle.Paragraph)
+            .setMaxLength(4_000)
+            .setRequired(false),
+        ),
+    );
+  const submitted = interaction
+    .awaitModalSubmit({
+      time: 5 * 60_000,
+      filter: (entry) =>
+        entry.customId === customId &&
+        entry.user.id === actor.id &&
+        entry.guildId === guild &&
+        entry.channelId === channel.id,
+    })
+    .catch(() => null);
+  await interaction.showModal(modal);
+  const form = await submitted;
+  if (!form) return;
+
+  await form.deferReply({ flags: MessageFlags.Ephemeral });
+  try {
+    const currentActor = await actorForInteraction(form, internalGuild);
+    const id = await createLinkedTicket(
+      currentActor,
+      channel.id,
+      parent,
+      guild,
+      {
+        project: form.fields.getStringSelectValues("project")[0],
+        type: form.fields.getStringSelectValues("type")[0],
+        title: form.fields.getTextInputValue("title"),
+        description: form.fields.getTextInputValue("description"),
+      },
+    );
+    const url = new URL(`/tickets/${id}`, process.env.APP_URL);
+    await form.editReply({
+      content: `チケットを起票しました。 <${url.href}>`,
+      allowedMentions: noMentions,
+    });
+  } catch (error) {
+    await form.editReply({
+      content:
+        error instanceof Error && !("code" in error)
+          ? error.message
+          : "起票に失敗しました",
+      allowedMentions: noMentions,
+    });
+  }
+}
+
 client.on(Events.InteractionCreate, async (interaction) => {
   if (!(interaction.isChatInputCommand() || interaction.isAutocomplete()))
     return;
@@ -334,6 +474,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
     )
       throw new Error("対象のサーバー内で実行してください");
     const name = interaction.commandName;
+    if (interaction.isChatInputCommand() && name === "new-ticket") {
+      await showNewTicket(interaction, guildId, interaction.guildId);
+      return;
+    }
     if (interaction.isChatInputCommand() && name !== "summary")
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const linked = await ticketAt(interaction.channelId);
@@ -358,19 +502,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     }
-    const member =
-      interaction.guildId === guildId
-        ? interaction.member
-        : await (
-            await client.guilds.fetch(guildId)
-          ).members.fetch({ user: interaction.user.id, force: true });
-    const actor: Actor = {
-      id: interaction.user.id,
-      guild: guildId,
-      roles: Array.isArray(member.roles)
-        ? member.roles
-        : [...member.roles.cache.keys()],
-    };
+    const actor = await actorForInteraction(interaction, guildId);
     if (interaction.isAutocomplete()) {
       const focused = interaction.options.getFocused(true);
       const query = focused.value.toLowerCase();

@@ -682,6 +682,53 @@ export async function createTicket(
   );
 }
 
+export async function newTicketProject(
+  actor: Actor,
+  channel: string,
+  parent: string | null,
+  guild: string,
+) {
+  const config = await destination(channel, parent);
+  requireThat(
+    config &&
+      config.guild === guild &&
+      (config.id !== channel || !config.forum),
+    "プロジェクトの連携先として登録されたチャンネルまたはスレッドで実行してください",
+  );
+  const project = await projectAccess(actor, config.project);
+  const occupied = await db()
+    .prepare("SELECT id FROM tickets WHERE source = ? OR channel = ?")
+    .get(channel, channel);
+  requireThat(!occupied, "この場所から起票済みか、チケットが連携されています");
+  return { id: project.id, name: project.name, external: config.external };
+}
+
+export async function createLinkedTicket(
+  actor: Actor,
+  channel: string,
+  parent: string | null,
+  guild: string,
+  input: { project: string; title: string; description: string; type: string },
+) {
+  return transaction(async () => {
+    const project = await newTicketProject(actor, channel, parent, guild);
+    requireThat(
+      project.id === input.project,
+      "連携先のプロジェクトが変更されています",
+    );
+    return create(
+      project.id,
+      actor.id,
+      input.title,
+      input.description,
+      input.type,
+      channel,
+      project.external,
+      guild,
+    );
+  });
+}
+
 export async function createForumTicket(
   parent: string,
   channel: string,
