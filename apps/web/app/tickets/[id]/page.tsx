@@ -204,16 +204,18 @@ export default async function Detail({
               key={entry.id}
             >
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <span>{activityLabel(entry.kind)}</span>
-                <Suspense fallback={<span>読み込み中…</span>}>
-                  <ProfileName id={entry.actor} profiles={profiles} />
-                </Suspense>
-                <span>
+                <div className="flex items-center gap-2">
+                  <Suspense fallback={<span>読み込み中…</span>}>
+                    <ProfileName id={entry.actor} profiles={profiles} />
+                  </Suspense>
+                </div>
+                <span className="whitespace-nowrap">
                   {jstDateTime.format(
                     new Date(entry.created.replace(" ", "T") + "Z"),
                   )}{" "}
                   JST
                 </span>
+                <span>{activityLabel(entry.kind)}</span>
               </div>
               <p className="whitespace-pre-wrap break-words">
                 {activityBody(entry.kind, entry.body)}
