@@ -244,23 +244,47 @@ export async function createProject(
   });
 }
 
+async function milestonesForProjects(ids: string[]) {
+  if (!ids.length) return [];
+  return (await db()
+    .prepare(
+      "SELECT * FROM milestones WHERE project IN (SELECT value FROM json_each(?)) ORDER BY due IS NULL, due, name",
+    )
+    .all(JSON.stringify(ids))) as (Milestone & { project: string })[];
+}
+
+export async function projectsWithMilestones(actor: Actor) {
+  const allowed = await projects(actor);
+  const milestones = await milestonesForProjects(allowed.map(({ id }) => id));
+  const byProject = new Map<string, Milestone[]>();
+  for (const item of milestones) {
+    const items = byProject.get(item.project);
+    if (items) items.push(item);
+    else byProject.set(item.project, [item]);
+  }
+  return allowed.map((project) => ({
+    ...project,
+    milestones: byProject.get(project.id) ?? [],
+  }));
+}
+
 export async function configuration(actor: Actor, project: string) {
   await projectAccess(actor, project);
-  return {
-    options: (await db()
+  const [options, milestones, fields, destinations] = await Promise.all([
+    db()
       .prepare("SELECT * FROM options WHERE project = ? ORDER BY rank")
-      .all(project)) as Option[],
-    milestones: (await db()
-      .prepare(
-        "SELECT * FROM milestones WHERE project = ? ORDER BY due IS NULL, due, name",
-      )
-      .all(project)) as Milestone[],
-    fields: (await db()
+      .all(project),
+    milestonesForProjects([project]),
+    db()
       .prepare("SELECT * FROM fields WHERE project = ? ORDER BY name")
-      .all(project)) as Field[],
-    destinations: (await db()
-      .prepare("SELECT * FROM destinations WHERE project = ?")
-      .all(project)) as Destination[],
+      .all(project),
+    db().prepare("SELECT * FROM destinations WHERE project = ?").all(project),
+  ]);
+  return {
+    options: options as Option[],
+    milestones,
+    fields: fields as Field[],
+    destinations: destinations as Destination[],
   };
 }
 

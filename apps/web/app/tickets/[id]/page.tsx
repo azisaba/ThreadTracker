@@ -21,7 +21,7 @@ import { Input } from "../../../components/ui/input";
 import { Textarea } from "../../../components/ui/textarea";
 import { Button } from "../../../components/ui/button";
 import { notFound, redirect } from "next/navigation";
-import type { ReactNode } from "react";
+import { Suspense, type ComponentProps, type ReactNode } from "react";
 import {
   activities,
   activityLabel,
@@ -68,6 +68,39 @@ function Edit({
   );
 }
 
+type Profiles = ReturnType<typeof getDiscordProfiles>;
+
+async function ProfileName({
+  id,
+  profiles,
+}: {
+  id: string;
+  profiles: Profiles;
+}) {
+  const profile = (await profiles).get(id) ?? { id, name: "Discord ユーザー" };
+  return (
+    <>
+      <DiscordAvatar profile={profile} />
+      <span>{profile.name}</span>
+    </>
+  );
+}
+
+async function TicketDiscordPicker({
+  profiles,
+  ...props
+}: Omit<ComponentProps<typeof DiscordPicker>, "profiles"> & {
+  profiles: Profiles;
+}) {
+  const resolved = await profiles;
+  return (
+    <DiscordPicker
+      {...props}
+      profiles={props.initial.flatMap((id) => resolved.get(id) ?? [])}
+    />
+  );
+}
+
 export default async function Detail({
   params,
 }: {
@@ -83,8 +116,8 @@ export default async function Detail({
     notFound();
   }
   const id = ticket.id;
-  const config = await configuration(user, ticket.project);
-  const [activity, reminders] = await Promise.all([
+  const [config, activity, reminders] = await Promise.all([
+    configuration(user, ticket.project),
     activities(user, id),
     ticket.due ? deadlineReminders(user, id) : [],
   ]);
@@ -101,7 +134,7 @@ export default async function Detail({
     string,
     string | string[] | undefined
   >;
-  const profiles = await getDiscordProfiles([
+  const profiles = getDiscordProfiles([
     ticket.reporter,
     ...assignees,
     ...activity.map((entry) => entry.actor),
@@ -117,8 +150,9 @@ export default async function Detail({
           <h1 className="break-words text-3xl font-bold">{ticket.title}</h1>
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             報告者
-            <DiscordAvatar profile={profiles.get(ticket.reporter)!} />
-            {profiles.get(ticket.reporter)?.name}
+            <Suspense fallback={<span>読み込み中…</span>}>
+              <ProfileName id={ticket.reporter} profiles={profiles} />
+            </Suspense>
           </div>
           <div className="whitespace-pre-wrap break-words">
             {ticket.description || "説明なし"}
@@ -181,10 +215,11 @@ export default async function Detail({
               key={entry.id}
             >
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <DiscordAvatar profile={profiles.get(entry.actor)!} />
+                <span>{activityLabel(entry.kind)}</span>
+                <Suspense fallback={<span>読み込み中…</span>}>
+                  <ProfileName id={entry.actor} profiles={profiles} />
+                </Suspense>
                 <span>
-                  {activityLabel(entry.kind)} ·{" "}
-                  {profiles.get(entry.actor)?.name} ·{" "}
                   {jstDateTime.format(
                     new Date(entry.created.replace(" ", "T") + "Z"),
                   )}{" "}
@@ -274,14 +309,20 @@ export default async function Detail({
           />
         </Edit>
         <Edit id={id} keyName="assignees" label="担当者">
-          <DiscordPicker
-            id="edit-assignees"
-            project={ticket.project}
-            kind="user"
-            initial={assignees}
-            profiles={assignees.map((id) => profiles.get(id)!)}
-            multiple
-          />
+          <Suspense
+            fallback={
+              <span className="text-sm text-muted-foreground">読み込み中…</span>
+            }
+          >
+            <TicketDiscordPicker
+              id="edit-assignees"
+              project={ticket.project}
+              kind="user"
+              initial={assignees}
+              profiles={profiles}
+              multiple
+            />
+          </Suspense>
         </Edit>
         <Edit id={id} keyName="due" label="期限（JST）">
           <Input
@@ -349,22 +390,24 @@ export default async function Detail({
                   defaultValue={typeof value === "string" ? value : ""}
                 />
               ) : (
-                <DiscordPicker
-                  id={`edit-${field.id}`}
-                  project={ticket.project}
-                  kind={field.kind.startsWith("user") ? "user" : "role"}
-                  multiple={field.kind === "users" || field.kind === "roles"}
-                  initial={Array.isArray(value) ? value : value ? [value] : []}
-                  profiles={
-                    Array.isArray(value)
-                      ? value.flatMap((id) => profiles.get(id) ?? [])
-                      : value
-                        ? [profiles.get(value)].filter(
-                            (profile) => profile !== undefined,
-                          )
-                        : []
+                <Suspense
+                  fallback={
+                    <span className="text-sm text-muted-foreground">
+                      読み込み中…
+                    </span>
                   }
-                />
+                >
+                  <TicketDiscordPicker
+                    id={`edit-${field.id}`}
+                    project={ticket.project}
+                    kind={field.kind.startsWith("user") ? "user" : "role"}
+                    multiple={field.kind === "users" || field.kind === "roles"}
+                    initial={
+                      Array.isArray(value) ? value : value ? [value] : []
+                    }
+                    profiles={profiles}
+                  />
+                </Suspense>
               )}
             </Edit>
           );
