@@ -378,6 +378,21 @@ function mention(id: string, role = false) {
   return /^\d{17,20}$/.test(id) ? `<@${role ? "&" : ""}${id}>` : id;
 }
 
+function summaryChunks(value: string, limit: number) {
+  const chunks: string[] = [];
+  let chunk = "";
+  // Keep mentions and Unicode characters intact at embed boundaries.
+  for (const part of value.match(/<[@#]&?\d{17,20}>|[\s\S]/gu) ?? []) {
+    if (chunk.length + part.length > limit) {
+      chunks.push(chunk);
+      chunk = "";
+    }
+    chunk += part;
+  }
+  if (chunk || chunks.length === 0) chunks.push(chunk);
+  return chunks;
+}
+
 async function internalSummary(actor: Actor, ticket: Ticket) {
   const [summary, config] = await Promise.all([
     publicSummary(ticket),
@@ -385,7 +400,6 @@ async function internalSummary(actor: Actor, ticket: Ticket) {
   ]);
   const custom = JSON.parse(ticket.fields) as Record<string, string | string[]>;
   const fields = [
-    { name: "説明", value: ticket.description },
     { name: "報告者", value: mention(ticket.reporter) },
     { name: "タイプ", value: ticketTypes.get(ticket.type) ?? ticket.type },
     { name: "ステータス", value: summary.status },
@@ -420,28 +434,27 @@ async function internalSummary(actor: Actor, ticket: Ticket) {
   ];
 
   const title = `${ticket.key} · ${ticket.title}`.slice(0, 256);
-  const embeds = [{ title, fields: [] as { name: string; value: string }[] }];
-  let size = title.length;
+  const url = new URL(`/tickets/${ticket.id}`, process.env.APP_URL).href;
+  const embeds: {
+    title: string;
+    url: string;
+    description?: string;
+    fields: { name: string; value: string }[];
+  }[] = summaryChunks(ticket.description.trim(), 4096).map((description) => ({
+    title,
+    url,
+    description: description.trim() ? description : undefined,
+    fields: [],
+  }));
+  let size = title.length + (embeds.at(-1)?.description?.length ?? 0);
   for (const { name, value } of fields) {
     const label = name.slice(0, 256);
-    const chunks: string[] = [];
-    let chunk = "";
-    // Keep mentions and Unicode characters intact when splitting long values.
-    for (const part of (value.trim() ? value : "未設定").match(
-      /<[@#]&?\d{17,20}>|[\s\S]/gu,
-    ) ?? []) {
-      if (chunk.length + part.length > 1024) {
-        chunks.push(chunk);
-        chunk = "";
-      }
-      chunk += part;
-    }
-    chunks.push(chunk);
+    const chunks = summaryChunks(value.trim() ? value : "未設定", 1024);
     for (const value of chunks) {
       const length = label.length + value.length;
       let embed = embeds[embeds.length - 1];
       if (embed.fields.length >= 25 || size + length > 6000) {
-        embed = { title, fields: [] };
+        embed = { title, url, fields: [] };
         embeds.push(embed);
         size = title.length;
       }
