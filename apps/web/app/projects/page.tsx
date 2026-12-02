@@ -1,3 +1,4 @@
+import { cache, Suspense } from "react";
 import { ForumTagDialog } from "../../components/forum-tag-dialog";
 import { Plus } from "lucide-react";
 import { optionColorStyle } from "../../components/option-color";
@@ -29,6 +30,43 @@ import {
 } from "@threadtracker/core";
 import { actor, DiscordAuthUnavailable } from "../../auth";
 import { FormDialog } from "../../components/dialog";
+
+const discordDestinationName = cache(
+  async (kind: "guilds" | "channels", id: string, guild?: string) => {
+    const token = process.env.DISCORD_BOT_TOKEN;
+    if (!token || !/^\d{17,20}$/.test(id)) return id;
+    try {
+      const response = await fetch(
+        `https://discord.com/api/v10/${kind}/${id}`,
+        {
+          headers: { Authorization: `Bot ${token}` },
+          cache: "no-store",
+          signal: AbortSignal.timeout(2500),
+        },
+      );
+      if (!response.ok) return id;
+      const data = await response.json();
+      if (data.id !== id || (guild && data.guild_id !== guild)) return id;
+      return typeof data.name === "string" && data.name ? data.name : id;
+    } catch {
+      return id;
+    }
+  },
+);
+
+async function DiscordDestinationName({
+  kind,
+  id,
+  guild,
+}: {
+  kind: "guilds" | "channels";
+  id: string;
+  guild?: string;
+}) {
+  return (
+    <span title={id}>{await discordDestinationName(kind, id, guild)}</span>
+  );
+}
 
 function OptionForm({
   project,
@@ -272,8 +310,8 @@ export default async function Projects() {
                 <Table aria-label="Discord 連携先">
                   <TableHeader>
                     <TableRow>
-                      <TableHead scope="col">サーバー ID</TableHead>
-                      <TableHead scope="col">チャンネル ID</TableHead>
+                      <TableHead scope="col">サーバー名</TableHead>
+                      <TableHead scope="col">チャンネル名</TableHead>
                       <TableHead scope="col">用途</TableHead>
                       <TableHead scope="col">フォーラム</TableHead>
                       <TableHead scope="col">操作</TableHead>
@@ -282,8 +320,23 @@ export default async function Projects() {
                   <TableBody>
                     {config.destinations.map((channel) => (
                       <TableRow key={channel.id}>
-                        <TableCell>{channel.guild}</TableCell>
-                        <TableCell>{channel.id}</TableCell>
+                        <TableCell>
+                          <Suspense fallback={channel.guild}>
+                            <DiscordDestinationName
+                              kind="guilds"
+                              id={channel.guild}
+                            />
+                          </Suspense>
+                        </TableCell>
+                        <TableCell>
+                          <Suspense fallback={channel.id}>
+                            <DiscordDestinationName
+                              kind="channels"
+                              id={channel.id}
+                              guild={channel.guild}
+                            />
+                          </Suspense>
+                        </TableCell>
                         <TableCell>
                           {channel.external ? "外部用" : "内部用"}
                         </TableCell>
