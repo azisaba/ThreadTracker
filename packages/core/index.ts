@@ -618,43 +618,45 @@ export async function ticketListData(actor: Actor, selectedProject?: string) {
 
 export async function filteredTicketList(
   actor: Actor,
-  projectQuery: string,
-  fieldName: string,
+  project: string,
+  milestoneQuery: string,
+  fieldQuery: string,
   fieldValue: string,
 ) {
-  const { allowed, rows, fields } = await ticketListData(actor);
-  const query = projectQuery.trim().toLowerCase();
-  const byPrefix = allowed.find(({ prefix }) => prefix.toLowerCase() === query);
-  const matching = byPrefix
-    ? [byPrefix]
-    : allowed.filter(({ name }) => name.toLowerCase() === query);
-  requireThat(
-    !query || matching.length === 1,
-    "プロジェクトを特定できません。チケット番号の接頭辞を入力してください。",
+  const { allowed, rows, milestones, fields } = await ticketListData(
+    actor,
+    project,
   );
-  const project = query ? matching[0].id : undefined;
-  const name = fieldName.trim().toLowerCase();
+  requireThat(
+    project && allowed.some(({ id }) => id === project),
+    "プロジェクトへのアクセス権がありません",
+  );
+  const resolve = <T extends { id: string; name: string }>(
+    items: T[],
+    query: string,
+    label: string,
+  ) => {
+    const term = query.trim();
+    if (!term) return undefined;
+    const byId = items.find(({ id }) => id === term);
+    if (byId) return byId;
+    const matches = items.filter(
+      ({ name }) => name.toLowerCase() === term.toLowerCase(),
+    );
+    requireThat(
+      matches.length === 1,
+      `${label}を特定できません。名前または ID を確認してください。`,
+    );
+    return matches[0];
+  };
+  const milestone = resolve(milestones, milestoneQuery, "マイルストーン");
+  const field = resolve(fields, fieldQuery, "カスタムフィールド");
   const value = fieldValue.trim().toLowerCase();
-  requireThat(name || !value, "カスタムフィールド名を入力してください。");
-  const selectedFields = new Map(
-    fields
-      .filter(
-        (field) =>
-          (!project || field.project === project) &&
-          field.name.toLowerCase() === name,
-      )
-      .map((field) => [field.project, field]),
-  );
-  requireThat(
-    !name || selectedFields.size,
-    "閲覧できるプロジェクトに指定のカスタムフィールドが見つかりません。",
-  );
+  requireThat(field || !value, "カスタムフィールドを指定してください。");
   return rows
     .filter((row) => {
-      if (project && row.project !== project) return false;
-      if (!name) return true;
-      const field = selectedFields.get(row.project);
-      if (!field) return false;
+      if (milestone && row.milestone !== milestone.id) return false;
+      if (!field) return true;
       const stored = (
         JSON.parse(row.fields) as Record<string, string | string[]>
       )[field.id];

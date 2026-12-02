@@ -37,6 +37,7 @@ import {
   completeNotification,
   configuration,
   filteredTicketList,
+  projects,
   createForumTicket,
   forumTagPlan,
   forumTagSyncError,
@@ -269,7 +270,16 @@ async function deliver() {
 
 const ticketListCommand = new SlashCommandBuilder()
   .setName("ticket-list")
-  .setDescription("チケットを一覧し、カスタムフィールドで絞り込む");
+  .setDescription(
+    "チケットを一覧し、マイルストーンやカスタムフィールドで絞り込む",
+  )
+  .addStringOption((option) =>
+    option
+      .setName("project")
+      .setDescription("対象プロジェクト")
+      .setRequired(true)
+      .setAutocomplete(true),
+  );
 
 client.once(Events.ClientReady, async (ready) => {
   try {
@@ -510,23 +520,14 @@ async function showTicketList(
   if (interaction.guildId !== internalGuild)
     throw new Error("このコマンドは内部 Discord サーバーでのみ使えます。");
 
+  const project = interaction.options.getString("project", true);
+  const actor = await actorForInteraction(interaction, internalGuild);
+  const { fields, milestones } = await configuration(actor, project);
   const customId = `ticket-list:${randomUUID()}`;
   const modal = new ModalBuilder()
     .setCustomId(customId)
     .setTitle("チケット一覧");
-  for (const [id, label, placeholder] of [
-    [
-      "project",
-      "プロジェクト（任意）",
-      "プロジェクト名またはチケット番号の接頭辞",
-    ],
-    ["field", "カスタムフィールド名（任意）", "例：分類"],
-    [
-      "value",
-      "フィールドの値（任意）",
-      "選択肢名・ユーザー／ロールID・テキスト。空欄なら値があるもの",
-    ],
-  ]) {
+  const addText = (id: string, label: string, placeholder: string) => {
     modal.addLabelComponents(
       new LabelBuilder()
         .setLabel(label)
@@ -538,7 +539,45 @@ async function showTicketList(
             .setRequired(false),
         ),
     );
-  }
+  };
+  const addFilter = (
+    id: string,
+    label: string,
+    items: { id: string; name: string }[],
+  ) => {
+    if (items.length > 25) {
+      addText(id, label, "名前または ID を入力");
+    } else if (items.length) {
+      modal.addLabelComponents(
+        new LabelBuilder().setLabel(label).setStringSelectMenuComponent(
+          new StringSelectMenuBuilder()
+            .setCustomId(id)
+            .setPlaceholder("すべて")
+            .setRequired(false)
+            .setMinValues(0)
+            .setMaxValues(1)
+            .addOptions(
+              items.map((item, index) => ({
+                label: item.name.slice(0, 100),
+                value: item.id,
+                description: items.some(
+                  (other) => other.id !== item.id && other.name === item.name,
+                )
+                  ? `候補 ${index + 1}（${item.id}）`
+                  : undefined,
+              })),
+            ),
+        ),
+      );
+    }
+  };
+  addFilter("milestone", "マイルストーン（任意）", milestones);
+  addFilter("field", "カスタムフィールド（任意）", fields);
+  addText(
+    "value",
+    "フィールドの値（任意）",
+    "選択肢名・ユーザー／ロールID・テキスト。空欄なら値があるもの",
+  );
   const submitted = interaction
     .awaitModalSubmit({
       time: 5 * 60_000,
@@ -555,10 +594,17 @@ async function showTicketList(
   await form.deferReply({ flags: MessageFlags.Ephemeral });
   try {
     const actor = await actorForInteraction(form, internalGuild);
+    const filterValue = (id: string, count: number) =>
+      count > 25
+        ? (form.fields.getTextInputValue(id) ?? "")
+        : count
+          ? (form.fields.getStringSelectValues(id)?.[0] ?? "")
+          : "";
     const rows = await filteredTicketList(
       actor,
-      form.fields.getTextInputValue("project") ?? "",
-      form.fields.getTextInputValue("field") ?? "",
+      project,
+      filterValue("milestone", milestones.length),
+      filterValue("field", fields.length),
       form.fields.getTextInputValue("value") ?? "",
     );
     if (!rows.length) {
@@ -788,6 +834,26 @@ client.on(Events.InteractionCreate, async (interaction) => {
     )
       throw new Error("対象のサーバー内で実行してください");
     const name = interaction.commandName;
+    if (interaction.isAutocomplete() && name === "ticket-list") {
+      if (interaction.guildId !== guildId) {
+        await interaction.respond([]);
+        return;
+      }
+      const actor = await actorForInteraction(interaction, guildId);
+      const query = interaction.options.getFocused().toLowerCase();
+      await interaction.respond(
+        (await projects(actor))
+          .filter(({ name, prefix }) =>
+            `${prefix} ${name}`.toLowerCase().includes(query),
+          )
+          .slice(0, 25)
+          .map(({ id, name, prefix }) => ({
+            name: `${prefix} · ${name}`.slice(0, 100),
+            value: id,
+          })),
+      );
+      return;
+    }
     if (interaction.isAutocomplete() && name === "new-ticket") {
       const actor = await actorForInteraction(interaction, guildId);
       const current = interaction.channel;
