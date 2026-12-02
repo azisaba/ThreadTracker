@@ -1,4 +1,4 @@
-import { TicketTypeSelect } from "../../components/ticket-type-select";
+import { CreateTicketDialog } from "../../components/create-ticket-dialog";
 import { Field, FieldGroup, FieldLabel } from "../../components/ui/field";
 import { CheckboxField } from "../../components/checkbox-field";
 import {
@@ -7,13 +7,11 @@ import {
 } from "../../components/ui/native-select";
 import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
-import { Textarea } from "../../components/ui/textarea";
 import { Button } from "../../components/ui/button";
 import { redirect } from "next/navigation";
 import { deadlineDate, ticketListData } from "@threadtracker/core";
 import { getDiscordProfiles } from "../../discord-profiles";
 import { actor } from "../../auth";
-import { FormDialog } from "../../components/dialog";
 import { TicketTable } from "../../components/ticket-table";
 
 export default async function Tickets({
@@ -57,60 +55,10 @@ export default async function Tickets({
       <div className="mb-5 flex items-center justify-between">
         <h1 className="text-2xl font-bold">チケット</h1>
         {allowed.length > 0 && (
-          <FormDialog title="チケットを作成">
-            <form className="grid gap-3" action="/api/tracker" method="post">
-              <FieldGroup className="gap-3">
-                <Input type="hidden" name="action" value="ticket" />
-                <Field>
-                  <FieldLabel htmlFor="create-ticket-project">
-                    プロジェクト
-                  </FieldLabel>
-                  <NativeSelect
-                    id="create-ticket-project"
-                    name="project"
-                    required
-                    defaultValue={filter.project}
-                  >
-                    {allowed.map((project) => (
-                      <NativeSelectOption key={project.id} value={project.id}>
-                        {project.name}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="create-ticket-type">タイプ</FieldLabel>
-                  <TicketTypeSelect
-                    id="create-ticket-type"
-                    name="type"
-                    defaultValue="task"
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="create-ticket-title">
-                    タイトル
-                  </FieldLabel>
-                  <Input
-                    id="create-ticket-title"
-                    name="title"
-                    maxLength={256}
-                    required
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="create-ticket-description">
-                    説明
-                  </FieldLabel>
-                  <Textarea
-                    id="create-ticket-description"
-                    name="description"
-                    rows={5}
-                  />
-                </Field>
-                <Button type="submit">作成</Button>
-              </FieldGroup>
-            </form>
-          </FormDialog>
+          <CreateTicketDialog
+            projects={allowed}
+            defaultProject={filter.project}
+          />
         )}
       </div>
       <Card className="mb-4 border-border p-5">

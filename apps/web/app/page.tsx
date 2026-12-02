@@ -1,3 +1,4 @@
+import { CreateTicketDialog } from "../components/create-ticket-dialog";
 import { Card } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import Link from "next/link";
@@ -16,8 +17,8 @@ export default async function Home() {
         </Button>
       </Card>
     );
-  const items = (await tickets(user)).filter((item) => !item.done);
-  if (!(await projects(user)).length)
+  const allowed = await projects(user);
+  if (!allowed.length)
     return (
       <p>
         {canCreateProject(user) ? (
@@ -27,6 +28,7 @@ export default async function Home() {
         )}
       </p>
     );
+  const items = (await tickets(user)).filter((item) => !item.done);
   const groups = [
     {
       name: "優先度の高いチケット",
@@ -43,7 +45,10 @@ export default async function Home() {
   ];
   return (
     <>
-      <h1 className="mb-5 text-2xl font-bold">ダッシュボード</h1>
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-2xl font-bold">ダッシュボード</h1>
+        <CreateTicketDialog projects={allowed} />
+      </div>
       <div className="grid gap-5 md:grid-cols-2">
         {groups.map((group) => (
           <Card className="gap-0 p-5" key={group.name}>
