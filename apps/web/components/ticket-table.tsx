@@ -47,14 +47,23 @@ export type Row = {
   description: string;
   fields: Record<string, string | string[]>;
   assignees: string;
+  tags: string[];
   priority_name: string;
   priority_color: string;
   priority_rank: number;
+  updated_at: string;
+  update_activity_id: number;
   status_name: string;
   status_color: string;
   due: string | null;
   overdue: boolean;
 };
+
+const updatedDateTime = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Tokyo",
+  dateStyle: "short",
+  timeStyle: "medium",
+});
 
 const naturalOrder = new Intl.Collator("ja", { numeric: true });
 const defaultColDef: ColDef<Row> = {
@@ -156,13 +165,13 @@ function restoreColumnOrder(api: GridApi<Row>) {
 
 export function TicketTable({
   rows,
-  sortByDue,
+  sortBy,
   options,
   customFields,
   assigneeProfiles,
 }: {
   rows: Row[];
-  sortByDue: boolean;
+  sortBy: "due" | "priority" | "updated";
   options: ProjectOptions;
   customFields: { id: string; project: string; name: string }[];
   assigneeProfiles: Promise<Map<string, DiscordProfile>>;
@@ -260,6 +269,12 @@ export function TicketTable({
   );
 
   const columns = useMemo<ColDef<Row>[]>(() => {
+    const tagsForRow = (row?: Row) =>
+      row
+        ? (options[row.project] ?? []).filter(
+            ({ id, kind }) => kind === "tag" && row.tags.includes(id),
+          )
+        : [];
     const assigneesForRow = (row?: Row) =>
       (JSON.parse(row?.assignees ?? "[]") as string[]).map(
         (id) => profiles.get(id) ?? { id, name: "Discord ユーザー" },
@@ -279,10 +294,11 @@ export function TicketTable({
       {
         ...edit("priority"),
         colId: "優先度",
+        filter: false,
         field: "priority_name",
         headerName: "優先度",
         width: 130,
-        initialSort: sortByDue ? null : "desc",
+        initialSort: sortBy === "priority" ? "desc" : null,
         comparator: (_a, _b, a, b) =>
           (a.data?.priority_rank ?? 0) - (b.data?.priority_rank ?? 0),
         cellRenderer: ({ data, value }: CustomCellRendererProps<Row>) => (
@@ -385,7 +401,7 @@ export function TicketTable({
         field: "due",
         headerName: "期限",
         width: 148,
-        initialSort: sortByDue ? "asc" : null,
+        initialSort: sortBy === "due" ? "asc" : null,
         comparator: (
           a: string | null,
           b: string | null,
@@ -399,6 +415,21 @@ export function TicketTable({
         },
       },
       {
+        colId: "updated",
+        field: "updated_at",
+        headerName: "最終更新（JST）",
+        width: 190,
+        initialSort: sortBy === "updated" ? "desc" : null,
+        comparator: (a: string, b: string, left, right) =>
+          a.localeCompare(b) ||
+          (left.data?.update_activity_id ?? 0) -
+            (right.data?.update_activity_id ?? 0),
+        valueFormatter: ({ value }) =>
+          value
+            ? updatedDateTime.format(new Date(value.replace(" ", "T") + "Z"))
+            : "",
+      },
+      {
         colId: "説明",
         field: "description",
         headerName: "説明",
@@ -406,6 +437,30 @@ export function TicketTable({
         flex: 1,
         tooltipField: "description",
       },
+      ...(Object.values(options).some((items) =>
+        items.some(({ kind }) => kind === "tag"),
+      )
+        ? [
+            {
+              colId: "tags",
+              headerName: "タグ",
+              valueGetter: ({ data }) =>
+                tagsForRow(data)
+                  .map(({ name }) => name)
+                  .join("、"),
+              cellRenderer: ({ data }: CustomCellRendererProps<Row>) => (
+                <div className="flex h-full items-center gap-1 overflow-hidden">
+                  {tagsForRow(data).map(({ id, name, color }) => (
+                    <Badge key={id} style={optionColorStyle(color)}>
+                      {name}
+                    </Badge>
+                  ))}
+                </div>
+              ),
+              tooltipValueGetter: ({ value }) => value,
+            } satisfies ColDef<Row>,
+          ]
+        : []),
       ...customFields.map(({ id, project, name }): ColDef<Row> => ({
         colId: `custom:${id}`,
         headerName: name,
@@ -424,7 +479,7 @@ export function TicketTable({
     profiles,
     refreshing,
     save,
-    sortByDue,
+    sortBy,
   ]);
 
   return (

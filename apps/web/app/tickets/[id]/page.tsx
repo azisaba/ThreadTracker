@@ -292,6 +292,46 @@ export default async function Detail({
             </Select>
           </Edit>
         ))}
+        {config.options.some(({ kind }) => kind === "tag") && (
+          <form action="/api/tracker" method="post" className="grid gap-2">
+            <Input type="hidden" name="action" value="update" />
+            <Input type="hidden" name="id" value={id} />
+            <Input type="hidden" name="key" value="tags" />
+            <Input type="hidden" name="multiple" value="1" />
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium">タグ</legend>
+              <div className="flex flex-wrap gap-2">
+                {config.options
+                  .filter(({ kind }) => kind === "tag")
+                  .map((tag) => (
+                    <label
+                      key={tag.id}
+                      style={optionColorStyle(tag.color)}
+                      className="inline-flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm"
+                    >
+                      <input
+                        type="checkbox"
+                        name="value"
+                        value={tag.id}
+                        defaultChecked={(
+                          JSON.parse(ticket.tags) as string[]
+                        ).includes(tag.id)}
+                      />
+                      {tag.name}
+                    </label>
+                  ))}
+              </div>
+            </fieldset>
+            <Button
+              type="submit"
+              size="sm"
+              variant="outline"
+              className="justify-self-start"
+            >
+              タグを保存
+            </Button>
+          </form>
+        )}
         <Edit id={id} keyName="type" label="タイプ">
           <TicketTypeSelect
             id="edit-type"

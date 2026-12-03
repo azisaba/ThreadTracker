@@ -107,7 +107,7 @@ function OptionForm({
             id={`option-slug-${project}-${kind}-${item?.id ?? "new"}`}
             name="slug"
             defaultValue={item?.slug}
-            readOnly={Boolean(item)}
+            readOnly={Boolean(item) && kind !== "tag"}
             required
           />
         </Field>
@@ -431,19 +431,19 @@ export default async function Projects() {
                   </form>
                 </FormDialog>
               </div>
-              {["status", "priority"].map((kind) => (
+              {[
+                ["status", "ステータス"],
+                ["priority", "優先度"],
+                ["tag", "タグ"],
+              ].map(([kind, label]) => (
                 <div
                   className="space-y-2 border-t border-slate-100 pt-3"
                   key={kind}
                 >
                   <div className="flex items-center gap-2">
-                    <h3 className="font-medium">
-                      {kind === "status" ? "ステータス" : "優先度"}
-                    </h3>
+                    <h3 className="font-medium">{label}</h3>
                     <FormDialog
-                      title={
-                        kind === "status" ? "ステータスを追加" : "優先度を追加"
-                      }
+                      title={`${label}を追加`}
                       triggerIcon={<Plus aria-hidden />}
                     >
                       <OptionForm project={project.id} kind={kind} />

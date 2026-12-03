@@ -22,9 +22,7 @@ export default async function Tickets({
   const user = await actor();
   if (!user) redirect("/");
   const filter = await searchParams;
-  const activeOnly =
-    filter.active === "1" ||
-    (filter.active === undefined && filter.filters !== "1");
+  const activeOnly = filter.active === "1";
   const {
     allowed,
     rows: candidates,
@@ -64,7 +62,6 @@ export default async function Tickets({
       </div>
       <Card className="mb-4 border-border p-5">
         <form className="grid gap-4">
-          <input type="hidden" name="filters" value="1" />
           <FieldGroup className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <Field className="min-w-0">
               <FieldLabel htmlFor="filter-q">チケットを検索</FieldLabel>
@@ -148,7 +145,11 @@ export default async function Tickets({
             ? name
             : `${name}（${projectNames.get(project)}）`,
         }))}
-        sortByDue={filter.sort === "due"}
+        sortBy={
+          filter.sort === "due" || filter.sort === "priority"
+            ? filter.sort
+            : "updated"
+        }
         rows={rows.map((item) => ({
           id: item.id,
           project: item.project,
@@ -160,8 +161,11 @@ export default async function Tickets({
           description: item.description,
           fields: JSON.parse(item.fields) as Record<string, string | string[]>,
           assignees: item.assignees,
+          tags: JSON.parse(item.tags) as string[],
           priority_name: item.priority_name,
           priority_rank: item.priority_rank,
+          updated_at: item.updated_at,
+          update_activity_id: item.update_activity_id,
           due: item.due ? deadlineDate(item.due) : null,
           priority_color: item.priority_color,
           status_name: item.status_name,

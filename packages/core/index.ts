@@ -41,6 +41,7 @@ export type Ticket = {
   due: string | null;
   milestone: string | null;
   assignees: string;
+  tags: string;
   fields: string;
   channel: string | null;
   channel_guild: string | null;
@@ -350,24 +351,30 @@ export async function saveOption(
 ) {
   await projectAccess(actor, project);
   requireThat(
-    ["status", "priority"].includes(input.kind) &&
+    ["status", "priority", "tag"].includes(input.kind) &&
       input.name.trim() &&
       /^#[\da-f]{6}$/i.test(input.color) &&
       Number.isSafeInteger(input.rank),
     "項目の設定が無効です",
   );
+  if (!input.id || input.kind === "tag")
+    requireThat(
+      /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(input.slug),
+      "slug が無効です",
+    );
   if (input.id) {
     requireThat(
       (
         await db()
           .prepare(
-            "UPDATE options SET name=?, rank=?, color=?, done=? WHERE id=? AND project=? AND kind=?",
+            "UPDATE options SET name=?, rank=?, color=?, done=?, slug=CASE WHEN kind='tag' THEN ? ELSE slug END WHERE id=? AND project=? AND kind=?",
           )
           .run(
             input.name,
             input.rank,
             input.color,
-            Number(Boolean(input.done)),
+            Number(input.kind === "status" && Boolean(input.done)),
+            input.slug,
             input.id,
             project,
             input.kind,
@@ -377,7 +384,6 @@ export async function saveOption(
     );
     return;
   }
-  requireThat(/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(input.slug), "slug が無効です");
   await db()
     .prepare("INSERT INTO options VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
     .run(
@@ -388,7 +394,7 @@ export async function saveOption(
       input.name,
       input.rank,
       input.color,
-      Number(Boolean(input.done)),
+      Number(input.kind === "status" && Boolean(input.done)),
     );
 }
 
@@ -684,9 +690,14 @@ async function ticketsForProjects(allowed: string[]) {
   return (await db()
     .prepare(
       `SELECT ${ticketColumns}, s.name AS status_name, s.color AS status_color, s.done AS done,
-    p.name AS priority_name, p.color AS priority_color, p.rank AS priority_rank
+    p.name AS priority_name, p.color AS priority_color, p.rank AS priority_rank,
+    COALESCE(latest.created, t.created) AS updated_at, COALESCE(latest.id, 0) AS update_activity_id
     FROM ${ticketSource} JOIN options s ON s.id=t.status JOIN options p ON p.id=t.priority
-    WHERE t.project IN (SELECT value FROM json_each(?)) ORDER BY p.rank DESC, t.created DESC`,
+    LEFT JOIN activity latest ON latest.id = (
+      SELECT id FROM activity WHERE ticket = t.id ORDER BY id DESC LIMIT 1
+    )
+    WHERE t.project IN (SELECT value FROM json_each(?))
+    ORDER BY updated_at DESC, update_activity_id DESC, t.id`,
     )
     .all(JSON.stringify(allowed))) as (Ticket & {
     status_name: string;
@@ -695,6 +706,8 @@ async function ticketsForProjects(allowed: string[]) {
     priority_name: string;
     priority_color: string;
     priority_rank: number;
+    updated_at: string;
+    update_activity_id: number;
   })[];
 }
 
@@ -1312,6 +1325,7 @@ const activityLabels = new Map(
     due: "期限",
     milestone: "マイルストーン",
     fields: "カスタムフィールド",
+    tags: "タグ",
     title: "タイトル",
     description: "説明",
     type: "タイプ",
@@ -1338,7 +1352,7 @@ async function updateTicketField(
     "連携先が変更されています",
   );
   requireThat(
-    typeof input === "string" || key === "fields",
+    typeof input === "string" || key === "fields" || key === "tags",
     "更新値が無効です",
   );
   let value = typeof input === "string" ? input : "";
@@ -1354,6 +1368,21 @@ async function updateTicketField(
     requireThat(option, "項目が見つかりません");
     value = option.id;
     display = option.name;
+  }
+  if (key === "tags") {
+    requireThat(Array.isArray(input), "タグは一覧で指定してください");
+    const ids = [...new Set(input)];
+    const tags = await db()
+      .prepare(
+        "SELECT id, name FROM options WHERE project = ? AND kind = 'tag' AND id IN (SELECT value FROM json_each(?)) ORDER BY rank, id",
+      )
+      .all(ticket.project, JSON.stringify(ids));
+    requireThat(tags.length === ids.length, "選択したタグが見つかりません");
+    const previous = new Set(JSON.parse(ticket.tags) as string[]);
+    if (previous.size === ids.length && ids.every((id) => previous.has(id)))
+      return;
+    value = JSON.stringify(tags.map(({ id }) => id));
+    display = tags.map(({ name }) => name).join("、");
   }
   if (key === "fields") {
     const field = (await configuration(actor, ticket.project)).fields.find(
@@ -1421,6 +1450,7 @@ async function updateTicketField(
       "status",
       "priority",
       "fields",
+      "tags",
       "assignees",
       "due",
       "milestone",
