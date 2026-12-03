@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { db, transaction } from "@threadtracker/db";
 export { db };
 
-export type Actor = { id: string; guild: string; roles: string[] };
+export type Actor = {
+  id: string;
+  guild: string;
+  roles: string[];
+  guilds?: string[];
+};
 export type Project = {
   id: string;
   guild: string;
@@ -72,9 +77,24 @@ export const fieldKinds = [
 ];
 const discordId = /^\d{17,20}$/;
 
+export function internalDiscordGuildIds(
+  value = process.env.DISCORD_GUILD_ID ?? "",
+) {
+  const ids = value
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
+  requireThat(
+    ids.every((id) => discordId.test(id)),
+    "DISCORD_GUILD_ID に無効な ID が含まれています",
+  );
+  return [...new Set(ids)];
+}
+
 export function discordGuildIds(internalGuild: string) {
   return [
     ...new Set([
+      ...internalDiscordGuildIds(),
       internalGuild,
       ...(process.env.DISCORD_EXTERNAL_GUILD_IDS ?? "")
         .split(/[ ,]+/)
@@ -90,8 +110,14 @@ function requireThat(condition: unknown, message: string): asserts condition {
 export async function projects(actor: Actor) {
   return (
     (await db()
-      .prepare("SELECT * FROM projects WHERE guild = ? ORDER BY name")
-      .all(actor.guild)) as Project[]
+      .prepare(
+        "SELECT * FROM projects WHERE guild IN (SELECT value FROM json_each(?)) ORDER BY name",
+      )
+      .all(
+        JSON.stringify([
+          ...new Set([actor.guild, ...internalDiscordGuildIds()]),
+        ]),
+      )) as Project[]
   ).filter((project) =>
     (JSON.parse(project.roles) as string[]).some((role) =>
       actor.roles.includes(role),
@@ -307,7 +333,9 @@ export async function saveDestination(
     "対象外の Discord サーバーです",
   );
   requireThat(
-    guild === actor.guild || external,
+    guild === actor.guild ||
+      internalDiscordGuildIds().includes(guild) ||
+      external,
     "別サーバーの連携先は外部扱いにしてください",
   );
   requireThat(discordId.test(id), "Discord チャンネル ID が無効です");

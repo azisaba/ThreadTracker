@@ -37,6 +37,10 @@ npx wrangler d1 execute threadtracker --remote --file=/tmp/threadtracker-data.sq
 
 ### Discord Bot を起動
 
+内部サーバーを複数使う場合は、Worker と Bot の双方に同じ `DISCORD_GUILD_ID` を設定します。例として `DISCORD_GUILD_ID=111111111111111111,222222222222222222` のようにカンマで区切ります。単一 ID もそのまま使えます。Bot は各サーバーに参加させてください。
+
+同じプロジェクトを共有するには、各内部サーバーで付与する運用ロールの ID を、そのプロジェクトの運用ロール欄に登録します。いずれかのロールを持つメンバーにアクセス権が付与されます。各内部サーバーの連携先は「内部用」で登録できます。
+
 Bot は Cloudflare 外で 1 プロセス動かします。`.env.example` を参考に `.env` に `DISCORD_BOT_TOKEN`、`DISCORD_GUILD_ID`、必要に応じて `DISCORD_EXTERNAL_GUILD_IDS` を設定します。Worker の URL を `APP_URL` に指定し、Worker と同じ `BOT_API_TOKEN` を設定します。Bot はこのトークンで Worker の Bot 専用 API を呼び出します。
 
 ```sh

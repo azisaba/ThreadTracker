@@ -29,32 +29,41 @@ export async function GET(request: NextRequest) {
     : memberId
       ? `members/${query}`
       : `members/search?${new URLSearchParams({ query, limit: "25" })}`;
-  const response = await fetch(
-    `https://discord.com/api/v10/guilds/${user.guild}/${path}`,
-    {
-      headers: { Authorization: `Bot ${token}` },
-      cache: "no-store",
-    },
-  );
-  if (response.status === 404 && !roles && memberId)
-    return NextResponse.json([]);
-  if (!response.ok) return new Response(null, { status: 502 });
-  if (roles) {
-    const items: Role[] = await response.json();
-    return NextResponse.json(
-      items
-        .filter(
+  const lookups = await Promise.allSettled(
+    (user.guilds ?? [user.guild]).map(async (guild) => {
+      const response = await fetch(
+        `https://discord.com/api/v10/guilds/${guild}/${path}`,
+        {
+          headers: { Authorization: `Bot ${token}` },
+          cache: "no-store",
+          signal: AbortSignal.timeout(4_000),
+        },
+      );
+      if (response.status === 404 && !roles && memberId) return [];
+      if (!response.ok) throw new Error("Discord の候補を取得できません");
+      if (roles) {
+        const items: Role[] = await response.json();
+        return items.filter(
           (item) =>
             item.id === query ||
             item.name.toLowerCase().includes(query.toLowerCase()),
-        )
-        .slice(0, 25),
-    );
-  }
-  const body: Member | Member[] = await response.json();
-  return NextResponse.json(
-    (Array.isArray(body) ? body : [body]).map(({ user: member, nick }) =>
-      discordProfile(member, nick),
-    ),
+        );
+      }
+      const body: Member | Member[] = await response.json();
+      return (Array.isArray(body) ? body : [body]).map(
+        ({ user: member, nick }) => discordProfile(member, nick),
+      );
+    }),
   );
+  if (lookups.every((result) => result.status === "rejected"))
+    return new Response(null, { status: 502 });
+
+  const results = new Map<string, Role>();
+  for (const lookup of lookups) {
+    if (lookup.status !== "fulfilled") continue;
+    for (const item of lookup.value) {
+      if (!results.has(item.id)) results.set(item.id, item);
+    }
+  }
+  return NextResponse.json([...results.values()].slice(0, 25));
 }

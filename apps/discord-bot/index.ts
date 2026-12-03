@@ -22,11 +22,13 @@ import {
   type ChatInputCommandInteraction,
   type ModalSubmitInteraction,
   type AnyThreadChannel,
+  type UserSelectMenuInteraction,
 } from "discord.js";
 import {
   activityBody,
   deadlineDate,
   discordGuildIds,
+  internalDiscordGuildIds,
   ticketTypes,
   type Actor,
   type Ticket,
@@ -59,7 +61,8 @@ import {
 } from "./tracker-api.ts";
 
 const token = process.env.DISCORD_BOT_TOKEN;
-const guildId = process.env.DISCORD_GUILD_ID;
+const internalGuilds = new Set(internalDiscordGuildIds());
+const guildId = [...internalGuilds][0];
 if (!token || !guildId)
   throw new Error("DISCORD_BOT_TOKEN and DISCORD_GUILD_ID are required");
 
@@ -203,6 +206,7 @@ async function deliver() {
         if (
           !targetGuild ||
           !allowedGuilds.has(targetGuild) ||
+          (!item.external && !internalGuilds.has(targetGuild)) ||
           !(await activeNotification(item))
         ) {
           await completeNotification(item, false);
@@ -290,7 +294,7 @@ client.once(Events.ClientReady, async (ready) => {
           await (
             await ready.guilds.fetch(id)
           ).commands.set(
-            id === guildId
+            internalGuilds.has(id)
               ? [...definitions, ticketListCommand.toJSON()]
               : definitions,
           );
@@ -493,23 +497,39 @@ async function actorForInteraction(
   interaction:
     | ChatInputCommandInteraction
     | AutocompleteInteraction
-    | ModalSubmitInteraction,
-  internalGuild: string,
+    | ModalSubmitInteraction
+    | UserSelectMenuInteraction,
+  force = false,
 ): Promise<Actor> {
-  const member =
-    interaction.guildId === internalGuild
-      ? interaction.member
-      : await (
-          await client.guilds.fetch(internalGuild)
-        ).members.fetch({ user: interaction.user.id, force: true });
-  if (!member)
-    throw new Error("Discord サーバーのメンバー情報を確認できません");
+  const lookups = await Promise.allSettled(
+    [...internalGuilds].map(async (guild) => {
+      const member =
+        !force && interaction.guildId === guild && interaction.member
+          ? interaction.member
+          : await (
+              await client.guilds.fetch(guild)
+            ).members.fetch({ user: interaction.user.id, force: true });
+      return {
+        guild,
+        roles: Array.isArray(member.roles)
+          ? member.roles
+          : [...member.roles.cache.keys()],
+      };
+    }),
+  );
+  const memberships = lookups.flatMap((lookup) =>
+    lookup.status === "fulfilled" ? [lookup.value] : [],
+  );
+  const first =
+    memberships.find(({ guild }) => guild === interaction.guildId) ??
+    memberships[0];
+  if (!first)
+    throw new Error("内部 Discord サーバーのメンバー情報を確認できません");
   return {
     id: interaction.user.id,
-    guild: internalGuild,
-    roles: Array.isArray(member.roles)
-      ? member.roles
-      : [...member.roles.cache.keys()],
+    guild: first.guild,
+    guilds: memberships.map(({ guild }) => guild),
+    roles: [...new Set(memberships.flatMap(({ roles }) => roles))],
   };
 }
 
@@ -517,11 +537,11 @@ async function showTicketList(
   interaction: ChatInputCommandInteraction,
   internalGuild: string,
 ) {
-  if (interaction.guildId !== internalGuild)
+  if (!internalGuilds.has(internalGuild))
     throw new Error("このコマンドは内部 Discord サーバーでのみ使えます。");
 
   const project = interaction.options.getString("project", true);
-  const actor = await actorForInteraction(interaction, internalGuild);
+  const actor = await actorForInteraction(interaction);
   const { fields, milestones } = await configuration(actor, project);
   const customId = `ticket-list:${randomUUID()}`;
   const modal = new ModalBuilder()
@@ -593,7 +613,7 @@ async function showTicketList(
   if (!form) return;
   await form.deferReply({ flags: MessageFlags.Ephemeral });
   try {
-    const actor = await actorForInteraction(form, internalGuild);
+    const actor = await actorForInteraction(form);
     const filterValue = (id: string, count: number) =>
       count > 25
         ? (form.fields.getTextInputValue(id) ?? "")
@@ -681,12 +701,11 @@ async function showTicketList(
 
 async function showNewTicket(
   interaction: ChatInputCommandInteraction,
-  internalGuild: string,
   guild: string,
 ) {
   const [channel, actor] = await Promise.all([
     interaction.channel ?? client.channels.fetch(interaction.channelId),
-    actorForInteraction(interaction, internalGuild),
+    actorForInteraction(interaction),
   ]);
   if (
     !channel ||
@@ -787,7 +806,7 @@ async function showNewTicket(
 
   await form.deferReply({ flags: MessageFlags.Ephemeral });
   try {
-    const currentActor = await actorForInteraction(form, internalGuild);
+    const currentActor = await actorForInteraction(form);
     const link = form.fields.getField("link-channel");
     const checked = "value" in link ? link.value : undefined;
     if (typeof checked !== "boolean")
@@ -835,11 +854,11 @@ client.on(Events.InteractionCreate, async (interaction) => {
       throw new Error("対象のサーバー内で実行してください");
     const name = interaction.commandName;
     if (interaction.isAutocomplete() && name === "ticket-list") {
-      if (interaction.guildId !== guildId) {
+      if (!internalGuilds.has(interaction.guildId)) {
         await interaction.respond([]);
         return;
       }
-      const actor = await actorForInteraction(interaction, guildId);
+      const actor = await actorForInteraction(interaction);
       const query = interaction.options.getFocused().toLowerCase();
       await interaction.respond(
         (await projects(actor))
@@ -855,7 +874,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
     if (interaction.isAutocomplete() && name === "new-ticket") {
-      const actor = await actorForInteraction(interaction, guildId);
+      const actor = await actorForInteraction(interaction);
       const current = interaction.channel;
       const { choices } = await newTicketProjects(
         actor,
@@ -873,11 +892,11 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
     if (interaction.isChatInputCommand() && name === "ticket-list") {
-      await showTicketList(interaction, guildId);
+      await showTicketList(interaction, interaction.guildId);
       return;
     }
     if (interaction.isChatInputCommand() && name === "new-ticket") {
-      await showNewTicket(interaction, guildId, interaction.guildId);
+      await showNewTicket(interaction, interaction.guildId);
       return;
     }
     if (interaction.isChatInputCommand() && name !== "summary")
@@ -886,7 +905,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
     const ticket =
       linked?.channel_guild === interaction.guildId ? linked : undefined;
     if (interaction.isChatInputCommand() && name === "summary") {
-      if (ticket && (ticket.external || interaction.guildId !== guildId)) {
+      if (
+        ticket &&
+        (ticket.external || !internalGuilds.has(interaction.guildId))
+      ) {
         const summary = await publicSummary(ticket);
         await interaction.reply({
           embeds: [
@@ -904,7 +926,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     }
-    const actor = await actorForInteraction(interaction, guildId);
+    const actor = await actorForInteraction(interaction);
     if (interaction.isAutocomplete()) {
       const focused = interaction.options.getFocused(true);
       const query = focused.value.toLowerCase();
@@ -1116,18 +1138,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         }
         await selection.deferUpdate();
         try {
-          const guild =
-            selection.guild?.id === actor.guild
-              ? selection.guild
-              : await client.guilds.fetch(actor.guild);
-          const member = await guild.members.fetch({
-            user: actor.id,
-            force: true,
-          });
-          const updatedActor = {
-            ...actor,
-            roles: [...member.roles.cache.keys()],
-          };
+          const updatedActor = await actorForInteraction(selection, true);
           await setTicket(
             updatedActor,
             current.id,

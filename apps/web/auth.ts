@@ -7,20 +7,20 @@ import {
 } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { cookies } from "next/headers";
-import type { Actor } from "@threadtracker/core";
+import { internalDiscordGuildIds, type Actor } from "@threadtracker/core";
 
 export function oauthConfig() {
   const id = process.env.DISCORD_CLIENT_ID;
   const secret = process.env.DISCORD_CLIENT_SECRET;
   const base = process.env.APP_URL;
-  const guild = process.env.DISCORD_GUILD_ID;
-  if (!id || !secret || !base || !guild)
+  const guilds = internalDiscordGuildIds();
+  if (!id || !secret || !base || !guilds.length)
     throw new Error("Discord OAuth configuration is incomplete");
   return {
     id,
     secret,
     base,
-    guild,
+    guilds,
     callback: new URL("/api/auth/callback", base).href,
   };
 }
@@ -108,10 +108,27 @@ function discordActorCacheTtlMs() {
     : 600_000;
 }
 
-export function actorFromToken(
-  token: string,
-  guild = oauthConfig().guild,
-): Promise<Actor | null> {
+export async function actorFromToken(token: string): Promise<Actor | null> {
+  const lookups = await Promise.allSettled(
+    oauthConfig().guilds.map((guild) => actorInGuild(token, guild)),
+  );
+  const memberships = lookups.flatMap((lookup) =>
+    lookup.status === "fulfilled" && lookup.value ? [lookup.value] : [],
+  );
+  const first = memberships[0];
+  if (!first) {
+    const failure = lookups.find((lookup) => lookup.status === "rejected");
+    if (failure) throw failure.reason;
+    return null;
+  }
+  return {
+    ...first,
+    guilds: memberships.map(({ guild }) => guild),
+    roles: [...new Set(memberships.flatMap(({ roles }) => roles))],
+  };
+}
+
+function actorInGuild(token: string, guild: string): Promise<Actor | null> {
   const key = `${guild}:${createHash("sha256").update(token).digest("hex")}`;
   const cached = actorLookups.get(key);
   if (cached && cached.expires > Date.now()) {
