@@ -5,7 +5,11 @@ import { Textarea } from "../../components/ui/textarea";
 import { Button } from "../../components/ui/button";
 import { redirect } from "next/navigation";
 import Link from "next/link";
-import { projectsWithMilestones, type Milestone } from "@threadtracker/core";
+import {
+  canAdministerProject,
+  projectsWithMilestones,
+  type Milestone,
+} from "@threadtracker/core";
 import { actor } from "../../auth";
 import { FormDialog } from "../../components/dialog";
 
@@ -79,9 +83,11 @@ export default async function Milestones() {
           <Card className="gap-0 p-5 space-y-3" key={project.id}>
             <div className="flex items-center justify-between">
               <h2 className="font-semibold">{project.name}</h2>
-              <FormDialog title="マイルストーンを作成">
-                <MilestoneForm project={project.id} />
-              </FormDialog>
+              {canAdministerProject(user, project) && (
+                <FormDialog title="マイルストーンを作成">
+                  <MilestoneForm project={project.id} />
+                </FormDialog>
+              )}
             </div>
             {project.milestones.map((item) => (
               <div
@@ -98,9 +104,11 @@ export default async function Milestones() {
                 </Link>
                 <span>{item.due?.slice(0, 10) ?? "目標日なし"}</span>
                 <span className="flex-1">{item.description}</span>
-                <FormDialog title="編集">
-                  <MilestoneForm project={project.id} item={item} />
-                </FormDialog>
+                {canAdministerProject(user, project) && (
+                  <FormDialog title="編集">
+                    <MilestoneForm project={project.id} item={item} />
+                  </FormDialog>
+                )}
               </div>
             ))}
           </Card>

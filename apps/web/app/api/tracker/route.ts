@@ -18,7 +18,7 @@ import {
   getTicketByReference,
   moveTicket,
   projects,
-  projectAccess,
+  projectAdminAccess,
   saveDestination,
   removeDestination,
   renameProject,
@@ -131,6 +131,9 @@ export async function POST(request: NextRequest) {
           value("name"),
           value("roles").split(/[ ,]+/).filter(Boolean),
           value("prefix"),
+          value("operatorRoles")
+            .split(/[\s,]+/)
+            .filter(Boolean),
         );
         path = "/projects";
         break;
@@ -145,6 +148,9 @@ export async function POST(request: NextRequest) {
           value("roles")
             .split(/[\s,]+/)
             .filter(Boolean),
+          value("operatorRoles")
+            .split(/[\s,]+/)
+            .filter(Boolean),
         );
         path = "/projects";
         break;
@@ -153,7 +159,7 @@ export async function POST(request: NextRequest) {
         path = "/projects";
         break;
       case "destination": {
-        await projectAccess(user, project);
+        await projectAdminAccess(user, project);
         const token = process.env.DISCORD_BOT_TOKEN;
         if (!token || !/^\d{17,20}$/.test(id))
           throw new Error("Discord チャンネルを確認できません");

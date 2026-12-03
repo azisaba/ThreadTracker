@@ -13,6 +13,7 @@ export type Project = {
   guild: string;
   name: string;
   roles: string;
+  operator_roles: string;
   prefix: string;
 };
 export type Option = {
@@ -122,16 +123,35 @@ export async function projects(actor: Actor) {
           ...new Set([actor.guild, ...internalDiscordGuildIds()]),
         ]),
       )) as Project[]
-  ).filter((project) =>
-    (JSON.parse(project.roles) as string[]).some((role) =>
-      actor.roles.includes(role),
-    ),
+  ).filter(
+    (project) =>
+      canAdministerProject(actor, project) ||
+      hasProjectRole(actor, project.operator_roles),
   );
+}
+
+function hasProjectRole(actor: Actor, roles: string) {
+  return (JSON.parse(roles) as string[]).some((role) =>
+    actor.roles.includes(role),
+  );
+}
+
+export function canAdministerProject(actor: Actor, project: Project) {
+  return canCreateProject(actor) || hasProjectRole(actor, project.roles);
 }
 
 export async function projectAccess(actor: Actor, id: string) {
   const project = (await projects(actor)).find((project) => project.id === id);
   requireThat(project, "プロジェクトへのアクセス権がありません");
+  return project;
+}
+
+export async function projectAdminAccess(actor: Actor, id: string) {
+  const project = await projectAccess(actor, id);
+  requireThat(
+    canAdministerProject(actor, project),
+    "プロジェクトの管理者権限がありません",
+  );
   return project;
 }
 
@@ -156,7 +176,7 @@ async function checkProjectPrefix(prefix: string, project?: string) {
 }
 
 export async function renameProject(actor: Actor, id: string, name: string) {
-  await projectAccess(actor, id);
+  await projectAdminAccess(actor, id);
   const trimmed = name.trim();
   requireThat(trimmed, "プロジェクト名を入力してください");
   await db()
@@ -168,19 +188,22 @@ export async function updateProjectRoles(
   actor: Actor,
   id: string,
   roles: string[],
+  operatorRoles: string[],
 ) {
   requireThat(
-    roles.length && roles.every((role) => discordId.test(role)),
-    "有効な運用ロール ID を1件以上指定してください",
+    roles.length &&
+      [...roles, ...operatorRoles].every((role) => discordId.test(role)),
+    "有効な管理者ロール ID を1件以上指定してください",
   );
-  const updated = JSON.stringify([...new Set(roles)]);
   await transaction(async () => {
-    const project = await projectAccess(actor, id);
-    if (project.roles !== updated) {
-      db()
-        .prepare("UPDATE projects SET roles = ? WHERE id = ?")
-        .queue(updated, id);
-    }
+    await projectAdminAccess(actor, id);
+    db()
+      .prepare("UPDATE projects SET roles = ?, operator_roles = ? WHERE id = ?")
+      .queue(
+        JSON.stringify([...new Set(roles)]),
+        JSON.stringify([...new Set(operatorRoles)]),
+        id,
+      );
   });
 }
 
@@ -191,7 +214,7 @@ export async function renameProjectPrefix(
 ) {
   const prefix = requestedPrefix.trim().toUpperCase();
   await transaction(async () => {
-    await projectAccess(actor, id);
+    await projectAdminAccess(actor, id);
     await checkProjectPrefix(prefix, id);
     db()
       .prepare(
@@ -209,14 +232,17 @@ export async function createProject(
   name: string,
   roles: string[],
   requestedPrefix = "",
+  operatorRoles: string[] = [],
 ) {
   requireThat(
     canCreateProject(actor),
     "プロジェクトを作成する権限がありません",
   );
   requireThat(
-    name.trim() && roles.length && roles.every((role) => discordId.test(role)),
-    "名前と運用ロール ID を指定してください",
+    name.trim() &&
+      roles.length &&
+      [...roles, ...operatorRoles].every((role) => discordId.test(role)),
+    "名前と管理者ロール ID を指定してください",
   );
   return await transaction(async () => {
     const id = randomUUID();
@@ -226,9 +252,16 @@ export async function createProject(
     await checkProjectPrefix(prefix);
     db()
       .prepare(
-        "INSERT INTO projects(id, guild, name, roles, prefix) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO projects(id, guild, name, roles, prefix, operator_roles) VALUES (?, ?, ?, ?, ?, ?)",
       )
-      .queue(id, actor.guild, name.trim(), JSON.stringify(roles), prefix);
+      .queue(
+        id,
+        actor.guild,
+        name.trim(),
+        JSON.stringify([...new Set(roles)]),
+        prefix,
+        JSON.stringify([...new Set(operatorRoles)]),
+      );
     db()
       .prepare("INSERT INTO project_prefixes VALUES (?, ?)")
       .queue(prefix, id);
@@ -331,7 +364,7 @@ export async function saveDestination(
   forum: boolean,
   guild = actor.guild,
 ) {
-  await projectAccess(actor, project);
+  await projectAdminAccess(actor, project);
   requireThat(
     discordGuildIds(actor.guild).includes(guild),
     "対象外の Discord サーバーです",
@@ -355,7 +388,7 @@ export async function removeDestination(
   project: string,
   id: string,
 ) {
-  await projectAccess(actor, project);
+  await projectAdminAccess(actor, project);
   requireThat(discordId.test(id), "Discord チャンネル ID が無効です");
   await db()
     .prepare("DELETE FROM destinations WHERE project = ? AND id = ?")
@@ -381,7 +414,7 @@ export async function saveOption(
     "id" | "kind" | "slug" | "name" | "rank" | "color" | "done"
   >,
 ) {
-  await projectAccess(actor, project);
+  await projectAdminAccess(actor, project);
   requireThat(
     ["status", "priority", "tag"].includes(input.kind) &&
       input.name.trim() &&
@@ -437,7 +470,7 @@ export async function deleteOption(
   replacementId: string,
 ) {
   await transaction(async () => {
-    await projectAccess(actor, project);
+    await projectAdminAccess(actor, project);
     const option = await db()
       .prepare("SELECT kind FROM options WHERE project = ? AND id = ?")
       .get(project, id);
@@ -529,7 +562,7 @@ export async function saveMilestone(
   project: string,
   input: Milestone,
 ) {
-  await projectAccess(actor, project);
+  await projectAdminAccess(actor, project);
   requireThat(input.name.trim(), "マイルストーン名を入力してください");
   const due = input.due ? deadline(input.due) : null;
   if (input.id) {
@@ -573,7 +606,7 @@ export async function changeField(
 ) {
   if (next) validateField(next.name, next.kind, next.choices);
   await transaction(async () => {
-    await projectAccess(actor, project);
+    await projectAdminAccess(actor, project);
     const field = (await db()
       .prepare("SELECT * FROM fields WHERE id = ? AND project = ?")
       .get(id, project)) as Field | undefined;
@@ -659,7 +692,7 @@ export async function createField(
   kind: string,
   choices: string[],
 ) {
-  await projectAccess(actor, project);
+  await projectAdminAccess(actor, project);
   validateField(name, kind, choices);
   await db()
     .prepare("INSERT INTO fields VALUES (?, ?, ?, ?, ?)")
@@ -985,7 +1018,7 @@ export async function forumTagSettings(
   project: string,
   forum: string,
 ) {
-  await projectAccess(actor, project);
+  await projectAdminAccess(actor, project);
   const target = await destination(forum);
   requireThat(
     target?.forum && target.project === project,
