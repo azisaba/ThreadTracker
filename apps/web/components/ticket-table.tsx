@@ -297,19 +297,24 @@ export function TicketTable({
         filter: false,
         field: "priority_name",
         headerName: "優先度",
-        width: 130,
+        width: 72,
+        minWidth: 72,
+        headerClass: "!px-2",
+        cellStyle: { paddingInline: 8 },
+        tooltipField: "priority_name",
         initialSort: sortBy === "priority" ? "desc" : null,
         comparator: (_a, _b, a, b) =>
           (a.data?.priority_rank ?? 0) - (b.data?.priority_rank ?? 0),
         cellRenderer: ({ data, value }: CustomCellRendererProps<Row>) => (
           <Badge
+            className="max-w-full overflow-hidden"
             style={
               data?.priority_color
                 ? optionColorStyle(data.priority_color)
                 : undefined
             }
           >
-            {value}
+            <span className="truncate">{value}</span>
           </Badge>
         ),
       },
