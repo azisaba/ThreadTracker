@@ -276,7 +276,13 @@ export async function POST(request: NextRequest) {
         path = `/tickets/${ticketKey}`;
         break;
       case "move-ticket": {
-        const moved = await moveTicket(user, id, value("source"), project);
+        const moved = await moveTicket(
+          user,
+          id,
+          value("source"),
+          project,
+          input.unlinkDiscord !== false && input.unlinkDiscord !== "off",
+        );
         ticketKey = moved.key;
         path = `/tickets/${moved.key}`;
         break;

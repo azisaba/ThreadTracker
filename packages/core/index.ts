@@ -877,6 +877,7 @@ export async function moveTicket(
   id: string,
   source: string,
   destination: string,
+  unlinkDiscord = true,
 ) {
   await transaction(async () => {
     const ticket = await getTicket(actor, id);
@@ -944,7 +945,7 @@ export async function moveTicket(
       .prepare(
         `UPDATE tickets SET project = ?, number = (SELECT ticket_sequence FROM projects WHERE id = ?),
         status = ?, priority = ?, fields = ?, tags = ?, milestone = NULL,
-        channel = NULL, channel_guild = NULL, link = NULL, external = 0
+        channel = ?, channel_guild = ?, link = ?, external = ?
       WHERE id = ?`,
       )
       .queue(
@@ -954,6 +955,10 @@ export async function moveTicket(
         priority.id,
         JSON.stringify(fields),
         JSON.stringify(tags),
+        unlinkDiscord ? null : ticket.channel,
+        unlinkDiscord ? null : ticket.channel_guild,
+        !unlinkDiscord && ticket.channel && ticket.link ? randomUUID() : null,
+        unlinkDiscord ? 0 : ticket.external,
         ticket.id,
       );
     log(

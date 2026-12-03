@@ -31,6 +31,7 @@ import {
 } from "@threadtracker/core";
 import { actor } from "../../../auth";
 import { DiscordPicker } from "../../../components/discord-picker";
+import { CheckboxField } from "../../../components/checkbox-field";
 import { FormDialog } from "../../../components/dialog";
 
 const jstDateTime = new Intl.DateTimeFormat("sv-SE", {
@@ -180,9 +181,23 @@ export default async function Detail({
                 </Field>
                 <p className="text-sm text-muted-foreground">
                   移動先で新しい番号が付き、旧番号からも開けます。移動先のメンバーは既存の履歴を閲覧できます。
-                  対応するタグ・カスタムフィールドの値だけを引き継ぎ、マイルストーンと
-                  Discord 連携は解除します。
+                  対応するタグ・カスタムフィールドの値を引き継ぎ、マイルストーンは解除します。
                 </p>
+                {ticket.channel && (
+                  <div className="grid gap-1">
+                    <Input type="hidden" name="unlinkDiscord" value="off" />
+                    <CheckboxField
+                      name="unlinkDiscord"
+                      value="on"
+                      defaultChecked
+                    >
+                      Discord 連携を解除する
+                    </CheckboxField>
+                    <p className="text-sm text-muted-foreground">
+                      チェックを外すと、移動後も現在の連携先に通知が送られます。
+                    </p>
+                  </div>
+                )}
                 <Button type="submit">移動する</Button>
               </form>
             </FormDialog>
