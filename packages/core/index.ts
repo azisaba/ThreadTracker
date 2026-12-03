@@ -799,7 +799,7 @@ export const ticketTypes: ReadonlyMap<string, string> = new Map([
 type ForumTagMapping = {
   id: string;
   name: string;
-  kind: "status" | "priority" | `field:${string}`;
+  kind: "status" | "priority" | "tag" | `field:${string}`;
   value: string;
   tag: string;
 };
@@ -845,7 +845,7 @@ export async function saveForumTags(
     const { guild } = await forumTagSettings(actor, project, forum);
     const options = await db()
       .prepare(
-        "SELECT id FROM options WHERE project = ? AND kind IN ('status', 'priority')",
+        "SELECT id FROM options WHERE project = ? AND kind IN ('status', 'priority', 'tag')",
       )
       .all(project);
     const fields = await db()
@@ -956,14 +956,16 @@ export async function forumTagPlan(
     ({ kind }) => !scope || scope === forum || scope === kind,
   );
   const fields = JSON.parse(ticket.fields) as Record<string, unknown>;
+  const tags = new Set(JSON.parse(ticket.tags) as string[]);
   return {
     managed: selected.map(({ tag }) => tag),
     desired: selected
-      .filter(
-        ({ kind, value }) =>
-          (kind === "status" || kind === "priority"
-            ? ticket[kind]
-            : fields[kind.slice(6)]) === value,
+      .filter(({ kind, value }) =>
+        kind === "tag"
+          ? tags.has(value)
+          : (kind === "status" || kind === "priority"
+              ? ticket[kind]
+              : fields[kind.slice(6)]) === value,
       )
       .map(({ tag }) => tag),
   };
@@ -991,6 +993,37 @@ export async function ingestForumTags(
       );
       if (next.length === old.length && next.every((m) => old.includes(m)))
         continue;
+      if (kind === "tag") {
+        const current = new Set(JSON.parse(ticket.tags) as string[]);
+        const previous = [...current];
+        const added = next.filter((entry) => !old.includes(entry));
+        const removed = old.filter((entry) => !next.includes(entry));
+        for (const { value } of removed) current.delete(value);
+        for (const { value } of added) current.add(value);
+        if (
+          current.size === previous.length &&
+          previous.every((id) => current.has(id))
+        )
+          continue;
+        db()
+          .prepare("UPDATE tickets SET tags = ? WHERE id = ?")
+          .queue(JSON.stringify([...current]), ticket.id);
+        const changes = [
+          ...added
+            .filter(({ value }) => !previous.includes(value))
+            .map(({ name }) => `「${name}」を追加`),
+          ...removed
+            .filter(({ value }) => previous.includes(value))
+            .map(({ name }) => `「${name}」を削除`),
+        ];
+        log(
+          ticket.id,
+          bot,
+          "tags",
+          `-# Discord タグから${changes.join("、")}しました`,
+        );
+        continue;
+      }
       const label =
         kind === "status" || kind === "priority"
           ? activityLabel(kind)
@@ -1075,6 +1108,9 @@ async function create(
   requireThat(status && priority, "初期値が設定されていません");
   const initialFields: Record<string, string> = {};
   const tagged = mappings.filter(({ tag }) => tags.includes(tag));
+  const initialTags = tagged
+    .filter(({ kind }) => kind === "tag")
+    .map(({ value }) => value);
   const groups = new Set(tagged.map(({ kind }) => kind));
   for (const kind of groups) {
     if (!kind.startsWith("field:")) continue;
@@ -1085,8 +1121,8 @@ async function create(
   const link = channel ? randomUUID() : null;
   db()
     .prepare(
-      `INSERT INTO tickets(id, project, title, description, type, reporter, status, priority, channel, source, link, external, channel_guild, fields)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO tickets(id, project, title, description, type, reporter, status, priority, channel, source, link, external, channel_guild, fields, tags)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .queue(
       id,
@@ -1103,11 +1139,14 @@ async function create(
       external,
       channelGuild,
       JSON.stringify(initialFields),
+      JSON.stringify(initialTags),
     );
   log(id, reporter, "起票", "チケットを作成");
   if (
     [...groups].some(
-      (kind) => tagged.filter((entry) => entry.kind === kind).length > 1,
+      (kind) =>
+        kind !== "tag" &&
+        tagged.filter((entry) => entry.kind === kind).length > 1,
     )
   ) {
     log(
@@ -1415,6 +1454,7 @@ async function updateTicketField(
       return;
     value = JSON.stringify(tags.map(({ id }) => id));
     display = tags.map(({ name }) => name).join("、");
+    tagScope = "tag";
   }
   if (key === "fields") {
     const field = (await configuration(actor, ticket.project)).fields.find(

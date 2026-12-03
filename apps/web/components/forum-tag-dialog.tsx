@@ -105,6 +105,15 @@ export function ForumTagDialog({
               heading: "優先度",
               entries: options.filter(({ kind }) => kind === "priority"),
             },
+            ...(options.some(({ kind }) => kind === "tag")
+              ? [
+                  {
+                    id: "tag",
+                    heading: "チケットタグ",
+                    entries: options.filter(({ kind }) => kind === "tag"),
+                  },
+                ]
+              : []),
             ...fields
               .filter(({ kind }) => kind === "choice")
               .map((field) => ({
