@@ -108,6 +108,10 @@ function requireThat(condition: unknown, message: string): asserts condition {
 }
 
 export async function projects(actor: Actor) {
+  if (canCreateProject(actor))
+    return (await db()
+      .prepare("SELECT * FROM projects ORDER BY name")
+      .all()) as Project[];
   return (
     (await db()
       .prepare(

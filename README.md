@@ -8,6 +8,7 @@ Web 画面、Discord OAuth、HTTP API は OpenNext で Cloudflare Workers 上に
 
 - データベース名は `threadtracker`、ID は `709cc976-84e8-4f4d-862d-0c35cfa385e1` です。
 - Worker の環境変数に `APP_URL`（公開 HTTPS URL）、`DISCORD_CLIENT_ID`、`DISCORD_GUILD_ID`、`DISCORD_EXTERNAL_GUILD_IDS`、`PROJECT_CREATOR_ROLE_IDS` を設定します。
+- `PROJECT_CREATOR_ROLE_IDS` に登録されたロールを持つ人は、プロジェクトを作成でき、全プロジェクトとそのチケットを閲覧・編集できます。
 - Web の Discord 所属・ロール確認が成功した結果は、同じ Worker インスタンス内でデフォルト 600 秒キャッシュします。Worker の環境変数 `DISCORD_ACTOR_CACHE_TTL_SECONDS` に秒数を指定できます。未設定や無効な値では 600 秒、`0` では成功結果を再利用しません。Discord 側でロールを変更した場合、反映まで最長で設定した秒数かかります。
 - Worker のシークレットに `DISCORD_CLIENT_SECRET`、`DISCORD_BOT_TOKEN`、`SESSION_SECRET`、`BOT_API_TOKEN` を設定します。セッションと Bot API に使う別々の秘密値は `openssl rand -hex 32` で生成できます。
 - Discord アプリの OAuth2 リダイレクト URI に `<APP_URL>/api/auth/callback` を登録します。
