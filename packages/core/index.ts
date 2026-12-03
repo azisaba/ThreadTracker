@@ -430,6 +430,63 @@ export async function saveOption(
     );
 }
 
+export async function deleteOption(
+  actor: Actor,
+  project: string,
+  id: string,
+  replacementId: string,
+) {
+  await transaction(async () => {
+    await projectAccess(actor, project);
+    const option = await db()
+      .prepare("SELECT kind FROM options WHERE project = ? AND id = ?")
+      .get(project, id);
+    requireThat(option, "項目が見つかりません");
+    const { kind } = option;
+    if (kind === "status" || kind === "priority") {
+      const replacement = await db()
+        .prepare(
+          "SELECT id FROM options WHERE project = ? AND kind = ? AND id = ? AND id <> ?",
+        )
+        .get(project, kind, replacementId, id);
+      requireThat(
+        replacement,
+        "同じ種類の変更先を指定してください。最後の項目は削除できません。",
+      );
+      db()
+        .prepare(
+          `UPDATE tickets SET ${kind} = ? WHERE project = ? AND ${kind} = ?`,
+        )
+        .queue(replacementId, project, id);
+    } else {
+      requireThat(kind === "tag", "削除できない項目です");
+      db()
+        .prepare(
+          `UPDATE tickets SET tags = (
+        SELECT json_group_array(value) FROM json_each(tickets.tags) WHERE value <> ?
+      ) WHERE project = ? AND EXISTS (SELECT 1 FROM json_each(tickets.tags) WHERE value = ?)`,
+        )
+        .queue(id, project, id);
+    }
+    db()
+      .prepare("DELETE FROM options WHERE project = ? AND id = ?")
+      .queue(project, id);
+  });
+}
+
+function defaultTicketOption(options: Option[], kind: "status" | "priority") {
+  const candidates = options
+    .filter((option) => option.kind === kind)
+    .sort((a, b) => a.rank - b.rank || a.id.localeCompare(b.id));
+  return (
+    candidates.find(
+      ({ slug }) => slug === (kind === "status" ? "open" : "medium"),
+    ) ??
+    (kind === "status" ? candidates.find(({ done }) => !done) : undefined) ??
+    candidates[0]
+  );
+}
+
 const deadlineDateFormat = new Intl.DateTimeFormat("sv-SE", {
   timeZone: "Asia/Tokyo",
   dateStyle: "short",
@@ -808,12 +865,10 @@ export async function moveTicket(
     };
     const status =
       matchingOption(ticket.status, "status") ??
-      to.options.find(({ kind, slug }) => kind === "status" && slug === "open");
+      defaultTicketOption(to.options, "status");
     const priority =
       matchingOption(ticket.priority, "priority") ??
-      to.options.find(
-        ({ kind, slug }) => kind === "priority" && slug === "medium",
-      );
+      defaultTicketOption(to.options, "priority");
     requireThat(
       status && priority,
       "移動先の初期ステータス・優先度が設定されていません",
@@ -1211,17 +1266,15 @@ async function create(
     .prepare("SELECT * FROM options WHERE project = ?")
     .all(project)) as Option[];
   const mappings = forum ? await forumMappings(forum) : [];
-  const initial = (kind: (typeof tagKinds)[number], slug: string) => {
+  const initial = (kind: (typeof tagKinds)[number]) => {
     const matches = mappings.filter(
       (m) => m.kind === kind && tags.includes(m.tag),
     );
     if (matches.length === 1) return matches[0].id;
-    return options.find(
-      (option) => option.kind === kind && option.slug === slug,
-    )?.id;
+    return defaultTicketOption(options, kind)?.id;
   };
-  const status = initial("status", "open");
-  const priority = initial("priority", "medium");
+  const status = initial("status");
+  const priority = initial("priority");
   requireThat(status && priority, "初期値が設定されていません");
   const initialFields: Record<string, string> = {};
   const tagged = mappings.filter(({ tag }) => tags.includes(tag));

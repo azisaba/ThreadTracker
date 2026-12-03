@@ -25,6 +25,7 @@ import {
   renameProjectPrefix,
   saveMilestone,
   saveOption,
+  deleteOption,
   setTicket,
   unlinkTicket,
   tickets,
@@ -196,6 +197,10 @@ export async function POST(request: NextRequest) {
       }
       case "remove-destination":
         await removeDestination(user, project, id);
+        path = "/projects";
+        break;
+      case "delete-option":
+        await deleteOption(user, project, id, value("replacement"));
         path = "/projects";
         break;
       case "option":

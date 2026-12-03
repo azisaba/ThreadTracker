@@ -155,6 +155,65 @@ function OptionForm({
   );
 }
 
+function DeleteOptionForm({
+  project,
+  item,
+  options,
+}: {
+  project: string;
+  item: Option;
+  options: Option[];
+}) {
+  const replacements = options.filter(
+    ({ kind, id }) => kind === item.kind && id !== item.id,
+  );
+  if (item.kind !== "tag" && !replacements.length)
+    return (
+      <p className="text-sm text-muted-foreground">
+        最後の項目は削除できません。
+      </p>
+    );
+  return (
+    <FormDialog title={`「${item.name}」を削除`} triggerLabel="削除">
+      <form method="post" action="/api/tracker" className="grid gap-3">
+        <Input type="hidden" name="action" value="delete-option" />
+        <Input type="hidden" name="project" value={project} />
+        <Input type="hidden" name="id" value={item.id} />
+        {item.kind === "tag" ? (
+          <p>このタグは、付いているすべてのチケットから外れます。</p>
+        ) : (
+          <Field>
+            <FieldLabel htmlFor={`replace-${item.id}`}>
+              既存チケットの変更先
+            </FieldLabel>
+            <NativeSelect
+              id={`replace-${item.id}`}
+              name="replacement"
+              defaultValue=""
+              required
+            >
+              <NativeSelectOption value="" disabled>
+                変更先を選択
+              </NativeSelectOption>
+              {replacements.map(({ id, name }) => (
+                <NativeSelectOption key={id} value={id}>
+                  {name}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </Field>
+        )}
+        <p className="text-sm text-muted-foreground">
+          この項目のフォーラムタグ設定も解除されます。
+        </p>
+        <Button type="submit" variant="destructive">
+          削除する
+        </Button>
+      </form>
+    </FormDialog>
+  );
+}
+
 export default async function Projects() {
   let user;
   try {
@@ -512,6 +571,11 @@ export default async function Projects() {
                                   project={project.id}
                                   kind={kind}
                                   item={option}
+                                />
+                                <DeleteOptionForm
+                                  project={project.id}
+                                  item={option}
+                                  options={config.options}
                                 />
                               </FormDialog>
                             </li>
