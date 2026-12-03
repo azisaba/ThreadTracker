@@ -25,6 +25,7 @@ import {
   renameProjectPrefix,
   saveMilestone,
   saveOption,
+  setProjectDefaultType,
   deleteOption,
   setTicket,
   unlinkTicket,
@@ -135,6 +136,10 @@ export async function POST(request: NextRequest) {
             .split(/[\s,]+/)
             .filter(Boolean),
         );
+        path = "/projects";
+        break;
+      case "project-default-type":
+        await setProjectDefaultType(user, project, value("type"));
         path = "/projects";
         break;
       case "rename-project":

@@ -13,12 +13,14 @@ export function TicketTypeSelect({
   defaultValue,
   required,
   popupClassName,
+  projectDefaultValue,
 }: {
   id: string;
   name: string;
   defaultValue: string;
   required?: boolean;
   popupClassName?: string;
+  projectDefaultValue?: string;
 }) {
   return (
     <Select name={name} defaultValue={defaultValue} required={required}>
@@ -26,6 +28,11 @@ export function TicketTypeSelect({
         <SelectValue />
       </SelectTrigger>
       <SelectContent className={popupClassName}>
+        {projectDefaultValue && (
+          <SelectItem value={projectDefaultValue}>
+            プロジェクトの既定値
+          </SelectItem>
+        )}
         {ticketTypeChoices.map((type) => (
           <SelectItem key={type} value={type}>
             <TicketTypeBadge type={type} />

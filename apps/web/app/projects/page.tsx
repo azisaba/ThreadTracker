@@ -314,6 +314,44 @@ export default async function Projects() {
                   </h2>
                   <CollapsibleContent className="space-y-5 pt-5">
                     <div className="flex flex-wrap gap-2">
+                      <FormDialog title="既定のチケットタイプ">
+                        <form
+                          action="/api/tracker"
+                          method="post"
+                          className="grid gap-3"
+                        >
+                          <Input
+                            type="hidden"
+                            name="action"
+                            value="project-default-type"
+                          />
+                          <Input
+                            type="hidden"
+                            name="project"
+                            value={project.id}
+                          />
+                          <Field>
+                            <FieldLabel htmlFor={`default-type-${project.id}`}>
+                              既定タイプ
+                            </FieldLabel>
+                            <NativeSelect
+                              id={`default-type-${project.id}`}
+                              name="type"
+                              defaultValue={project.default_type ?? ""}
+                            >
+                              <NativeSelectOption value="">
+                                標準（手動はタスク・自動はバグ）
+                              </NativeSelectOption>
+                              {[...ticketTypes].map(([value, name]) => (
+                                <NativeSelectOption key={value} value={value}>
+                                  {name}
+                                </NativeSelectOption>
+                              ))}
+                            </NativeSelect>
+                          </Field>
+                          <Button type="submit">保存</Button>
+                        </form>
+                      </FormDialog>
                       <FormDialog title="プロジェクト名を変更">
                         <form action="/api/tracker" method="post">
                           <FieldGroup className="gap-3">

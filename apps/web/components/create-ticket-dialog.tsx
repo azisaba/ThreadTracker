@@ -1,3 +1,4 @@
+import { projectDefaultTicketType } from "@threadtracker/core";
 import { TicketTypeSelect } from "./ticket-type-select";
 import { Field, FieldGroup, FieldLabel } from "./ui/field";
 import { NativeSelect, NativeSelectOption } from "./ui/native-select";
@@ -40,7 +41,8 @@ export function CreateTicketDialog({
             <TicketTypeSelect
               id="create-ticket-type"
               name="type"
-              defaultValue="task"
+              defaultValue={projectDefaultTicketType}
+              projectDefaultValue={projectDefaultTicketType}
             />
           </Field>
           <Field>

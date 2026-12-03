@@ -14,6 +14,7 @@ export type Project = {
   name: string;
   roles: string;
   operator_roles: string;
+  default_type: string | null;
   prefix: string;
 };
 export type Option = {
@@ -991,6 +992,22 @@ export const ticketTypes: ReadonlyMap<string, string> = new Map([
   ["proposal", "提案"],
 ]);
 
+export const projectDefaultTicketType = "project-default";
+
+export async function setProjectDefaultType(
+  actor: Actor,
+  project: string,
+  type: string,
+) {
+  requireThat(!type || ticketTypes.has(type), "タイプが無効です");
+  await transaction(async () => {
+    await projectAdminAccess(actor, project);
+    db()
+      .prepare("UPDATE projects SET default_type = ? WHERE id = ?")
+      .queue(type || null, project);
+  });
+}
+
 type ForumTagMapping = {
   id: string;
   name: string;
@@ -1296,6 +1313,14 @@ async function create(
   forum?: string,
   tags: string[] = [],
 ) {
+  if (!type || type === projectDefaultTicketType) {
+    const settings = await db()
+      .prepare("SELECT default_type FROM projects WHERE id = ?")
+      .get(project);
+    type =
+      (settings?.default_type as string | null) ??
+      (forum && !type ? "bug" : "task");
+  }
   requireThat(
     title.trim() && title.length <= 256 && ticketTypes.has(type),
     "タイトルまたはタイプが無効です",
@@ -1494,7 +1519,7 @@ export async function createForumTicket(
       reporter,
       title,
       body,
-      "bug",
+      "",
       channel,
       config.external,
       config.guild,

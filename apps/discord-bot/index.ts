@@ -30,6 +30,7 @@ import {
   discordGuildIds,
   internalDiscordGuildIds,
   ticketTypes,
+  projectDefaultTicketType,
   type Actor,
   type Ticket,
 } from "@threadtracker/core";
@@ -745,15 +746,20 @@ async function showNewTicket(
           })),
         ),
       ),
-      new LabelBuilder().setLabel("タイプ").setStringSelectMenuComponent(
-        new StringSelectMenuBuilder().setCustomId("type").addOptions(
-          [...ticketTypes].map(([value, label]) => ({
-            value,
-            label,
-            default: value === "task",
-          })),
+      new LabelBuilder()
+        .setLabel("タイプ")
+        .setStringSelectMenuComponent(
+          new StringSelectMenuBuilder()
+            .setCustomId("type")
+            .addOptions(
+              {
+                value: projectDefaultTicketType,
+                label: "プロジェクトの既定値",
+                default: true,
+              },
+              ...[...ticketTypes].map(([value, label]) => ({ value, label })),
+            ),
         ),
-      ),
       new LabelBuilder()
         .setLabel("タイトル")
         .setTextInputComponent(
