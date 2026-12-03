@@ -1,11 +1,12 @@
 FROM node:24-bookworm-slim AS bot
 WORKDIR /app
 ENV NODE_ENV=production
-COPY package.json package-lock.json ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/web/package.json apps/web/package.json
 COPY apps/discord-bot/package.json apps/discord-bot/package.json
 COPY packages/core/package.json packages/core/package.json
 COPY packages/db/package.json packages/db/package.json
+RUN corepack enable
 RUN pnpm ci --prod -F @threadtracker/discord-bot
 COPY packages/ packages/
 WORKDIR /app/apps/discord-bot
