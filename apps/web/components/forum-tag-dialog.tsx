@@ -18,9 +18,11 @@ export function ForumTagDialog({
   forum,
   options,
   fields,
+  types,
 }: {
   project: string;
   forum: string;
+  types: { id: string; name: string }[];
   fields: Pick<Field, "id" | "name" | "kind" | "choices">[];
   options: Pick<Option, "id" | "name" | "kind">[];
 }) {
@@ -105,6 +107,7 @@ export function ForumTagDialog({
               heading: "優先度",
               entries: options.filter(({ kind }) => kind === "priority"),
             },
+            { id: "type", heading: "タイプ", entries: types },
             ...(options.some(({ kind }) => kind === "tag")
               ? [
                   {

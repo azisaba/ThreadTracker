@@ -901,7 +901,7 @@ export const ticketTypes: ReadonlyMap<string, string> = new Map([
 type ForumTagMapping = {
   id: string;
   name: string;
-  kind: "status" | "priority" | "tag" | `field:${string}`;
+  kind: "status" | "priority" | "type" | "tag" | `field:${string}`;
   value: string;
   tag: string;
 };
@@ -917,9 +917,12 @@ async function forumMappings(forum: string) {
     UNION ALL
     SELECT json_array(f.id, m.choice), f.name, 'field:' || f.id, m.tag, m.choice
     FROM forum_field_tags m JOIN fields f ON f.id = m.field_id
-    WHERE m.forum = ? AND f.kind = 'choice'`,
+    WHERE m.forum = ? AND f.kind = 'choice'
+    UNION ALL
+    SELECT 'type:' || type, type, 'type', tag, type
+    FROM forum_type_tags WHERE forum = ?`,
     )
-    .all(forum, forum)) as ForumTagMapping[];
+    .all(forum, forum, forum)) as ForumTagMapping[];
 }
 
 export async function forumTagSettings(
@@ -969,7 +972,9 @@ export async function saveForumTags(
     requireThat(
       mappings.every(
         ({ id, tag }) =>
-          (options.some((option) => option.id === id) || choices.has(id)) &&
+          (options.some((option) => option.id === id) ||
+            choices.has(id) ||
+            (id.startsWith("type:") && ticketTypes.has(id.slice(5)))) &&
           discordId.test(tag),
       ) &&
         new Set(mappings.map(({ id }) => id)).size === mappings.length &&
@@ -978,7 +983,16 @@ export async function saveForumTags(
     );
     db().prepare("DELETE FROM forum_tag_mappings WHERE forum = ?").queue(forum);
     db().prepare("DELETE FROM forum_field_tags WHERE forum = ?").queue(forum);
+    db().prepare("DELETE FROM forum_type_tags WHERE forum = ?").queue(forum);
     for (const { id, tag } of mappings) {
+      if (id.startsWith("type:")) {
+        db()
+          .prepare(
+            "INSERT INTO forum_type_tags(forum, type, tag) VALUES (?, ?, ?)",
+          )
+          .queue(forum, id.slice(5), tag);
+        continue;
+      }
       const fieldChoice = choices.get(id);
       if (fieldChoice) {
         db()
@@ -1016,6 +1030,7 @@ function queueForumTagSync(
       WHERE t.id = ? AND (
         EXISTS (SELECT 1 FROM forum_tag_mappings m WHERE m.forum = d.id)
         OR EXISTS (SELECT 1 FROM forum_field_tags m WHERE m.forum = d.id)
+        OR EXISTS (SELECT 1 FROM forum_type_tags m WHERE m.forum = d.id)
       )
     )`,
     )
@@ -1065,7 +1080,7 @@ export async function forumTagPlan(
       .filter(({ kind, value }) =>
         kind === "tag"
           ? tags.has(value)
-          : (kind === "status" || kind === "priority"
+          : (kind === "status" || kind === "priority" || kind === "type"
               ? ticket[kind]
               : fields[kind.slice(6)]) === value,
       )
@@ -1127,7 +1142,7 @@ export async function ingestForumTags(
         continue;
       }
       const label =
-        kind === "status" || kind === "priority"
+        kind === "status" || kind === "priority" || kind === "type"
           ? activityLabel(kind)
           : (next[0]?.name ?? kind);
       if (next.length > 1) {
@@ -1136,7 +1151,7 @@ export async function ingestForumTags(
       }
       const option = next[0];
       if (!option) continue;
-      if (kind === "status" || kind === "priority") {
+      if (kind === "status" || kind === "priority" || kind === "type") {
         if (ticket[kind] === option.value) continue;
         db()
           .prepare(`UPDATE tickets SET ${kind} = ? WHERE id = ?`)
@@ -1154,7 +1169,7 @@ export async function ingestForumTags(
         ticket.id,
         bot,
         kind.startsWith("field:") ? "fields" : kind,
-        `-# Discord タグから${label}を「${kind.startsWith("field:") ? option.value : option.name}」に変更しました`,
+        `-# Discord タグから${label}を「${kind.startsWith("field:") ? option.value : kind === "type" ? ticketTypes.get(option.value) : option.name}」に変更しました`,
       );
     }
     if (conflicts.length)
@@ -1210,6 +1225,8 @@ async function create(
   requireThat(status && priority, "初期値が設定されていません");
   const initialFields: Record<string, string> = {};
   const tagged = mappings.filter(({ tag }) => tags.includes(tag));
+  const matchedTypes = tagged.filter(({ kind }) => kind === "type");
+  const initialType = matchedTypes.length === 1 ? matchedTypes[0].value : type;
   const initialTags = tagged
     .filter(({ kind }) => kind === "tag")
     .map(({ value }) => value);
@@ -1231,7 +1248,7 @@ async function create(
       project,
       title,
       description,
-      type,
+      initialType,
       reporter,
       status,
       priority,
@@ -1642,6 +1659,7 @@ async function updateTicketField(
     const typeLabel = ticketTypes.get(value);
     requireThat(typeLabel, "タイプが無効です");
     display = typeLabel;
+    tagScope = "type";
   }
   const stored = !value && ["due", "milestone"].includes(key) ? null : value;
   if (ticket[key as keyof Ticket] === stored) return;

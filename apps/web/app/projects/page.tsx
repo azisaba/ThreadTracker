@@ -32,6 +32,7 @@ import {
   fieldKinds,
   projects,
   type Option,
+  ticketTypes,
 } from "@threadtracker/core";
 import { actor, DiscordAuthUnavailable } from "../../auth";
 import { FormDialog } from "../../components/dialog";
@@ -379,6 +380,12 @@ export default async function Projects() {
                                     project={project.id}
                                     forum={channel.id}
                                     fields={config.fields}
+                                    types={[...ticketTypes].map(
+                                      ([id, name]) => ({
+                                        id: `type:${id}`,
+                                        name,
+                                      }),
+                                    )}
                                     options={config.options.map(
                                       ({ id, kind, name }) => ({
                                         id,
