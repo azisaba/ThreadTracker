@@ -768,12 +768,114 @@ export async function getTicketByReference(actor: Actor, reference: string) {
   );
   const ticket = (await db()
     .prepare(
-      `SELECT ${ticketColumns} FROM ${ticketSource} JOIN project_prefixes alias ON alias.project = project.id WHERE alias.prefix = ? AND t.number = ?`,
+      `SELECT ${ticketColumns} FROM ${ticketSource} WHERE t.id = (
+        SELECT COALESCE(present.id, moved.ticket)
+        FROM project_prefixes alias
+        LEFT JOIN tickets present ON present.project = alias.project AND present.number = ?2
+        LEFT JOIN ticket_redirects moved ON moved.project = alias.project AND moved.number = ?2
+        WHERE alias.prefix = ?1
+      )`,
     )
     .get(match[1], number)) as Ticket | undefined;
   requireThat(ticket, "チケットへのアクセス権がありません");
   await projectAccess(actor, ticket.project);
   return ticket;
+}
+
+export async function moveTicket(
+  actor: Actor,
+  id: string,
+  source: string,
+  destination: string,
+) {
+  await transaction(async () => {
+    const ticket = await getTicket(actor, id);
+    requireThat(
+      ticket.project === source,
+      "チケットの移動元が変更されています",
+    );
+    requireThat(source !== destination, "別のプロジェクトを選択してください");
+    const target = await projectAccess(actor, destination);
+    const [from, to] = await Promise.all([
+      configurationForProject(source),
+      configurationForProject(destination),
+    ]);
+    const matchingOption = (id: string, kind: string) => {
+      const slug = from.options.find((option) => option.id === id)?.slug;
+      return to.options.find(
+        (option) => option.kind === kind && option.slug === slug,
+      );
+    };
+    const status =
+      matchingOption(ticket.status, "status") ??
+      to.options.find(({ kind, slug }) => kind === "status" && slug === "open");
+    const priority =
+      matchingOption(ticket.priority, "priority") ??
+      to.options.find(
+        ({ kind, slug }) => kind === "priority" && slug === "medium",
+      );
+    requireThat(
+      status && priority,
+      "移動先の初期ステータス・優先度が設定されていません",
+    );
+
+    const values = JSON.parse(ticket.fields) as Record<
+      string,
+      string | string[]
+    >;
+    const fields: Record<string, string | string[]> = {};
+    for (const field of to.fields) {
+      const original = from.fields.find(
+        ({ name, kind }) => name === field.name && kind === field.kind,
+      );
+      if (!original || !Object.hasOwn(values, original.id)) continue;
+      const value = values[original.id];
+      if (field.kind === "choice" || field.kind === "choices") {
+        const choices = new Set(JSON.parse(field.choices) as string[]);
+        if (Array.isArray(value))
+          fields[field.id] = value.filter((item) => choices.has(item));
+        else if (choices.has(value)) fields[field.id] = value;
+      } else {
+        fields[field.id] = value;
+      }
+    }
+    const tags = (JSON.parse(ticket.tags) as string[])
+      .map((id) => matchingOption(id, "tag")?.id)
+      .filter((id): id is string => Boolean(id));
+    db()
+      .prepare(
+        "INSERT INTO ticket_redirects(project, number, ticket) SELECT project, number, id FROM tickets WHERE id = ?",
+      )
+      .queue(ticket.id);
+    db()
+      .prepare(
+        "UPDATE projects SET ticket_sequence = ticket_sequence + 1 WHERE id = ?",
+      )
+      .queue(destination);
+    db()
+      .prepare(
+        `UPDATE tickets SET project = ?, number = (SELECT ticket_sequence FROM projects WHERE id = ?),
+        status = ?, priority = ?, fields = ?, tags = ?, milestone = NULL,
+        channel = NULL, channel_guild = NULL, link = NULL, external = 0
+      WHERE id = ?`,
+      )
+      .queue(
+        destination,
+        destination,
+        status.id,
+        priority.id,
+        JSON.stringify(fields),
+        JSON.stringify(tags),
+        ticket.id,
+      );
+    log(
+      ticket.id,
+      actor.id,
+      "プロジェクト移動",
+      `${ticket.key} を「${target.name}」へ移動しました。`,
+    );
+  });
+  return getTicket(actor, id);
 }
 
 function log(

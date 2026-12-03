@@ -27,6 +27,7 @@ import {
   activityBody,
   deadlineDate,
   ticketDetail,
+  projects,
 } from "@threadtracker/core";
 import { actor } from "../../../auth";
 import { DiscordPicker } from "../../../components/discord-picker";
@@ -109,7 +110,12 @@ export default async function Detail({
   const detail = await ticketDetail(user, reference);
   if (!detail) notFound();
   const { ticket, config, activity, reminders } = detail;
+  if (reference !== ticket.id && reference !== ticket.key)
+    redirect(`/tickets/${ticket.key}`);
   const id = ticket.id;
+  const moveTargets = (await projects(user)).filter(
+    ({ id }) => id !== ticket.project,
+  );
   const assignees = JSON.parse(ticket.assignees) as string[];
   const forwardUnavailable =
     !ticket.channel || !ticket.link
@@ -146,6 +152,41 @@ export default async function Detail({
           <div className="whitespace-pre-wrap break-words">
             {ticket.description || "説明なし"}
           </div>
+          {moveTargets.length > 0 && (
+            <FormDialog title="プロジェクトを移動">
+              <form action="/api/tracker" method="post" className="grid gap-3">
+                <Input type="hidden" name="action" value="move-ticket" />
+                <Input type="hidden" name="id" value={id} />
+                <Input type="hidden" name="source" value={ticket.project} />
+                <Field>
+                  <FieldLabel htmlFor="move-project">
+                    移動先プロジェクト
+                  </FieldLabel>
+                  <NativeSelect
+                    id="move-project"
+                    name="project"
+                    defaultValue=""
+                    required
+                  >
+                    <NativeSelectOption value="" disabled>
+                      プロジェクトを選択
+                    </NativeSelectOption>
+                    {moveTargets.map(({ id, name, prefix }) => (
+                      <NativeSelectOption key={id} value={id}>
+                        {name}（{prefix}）
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </Field>
+                <p className="text-sm text-muted-foreground">
+                  移動先で新しい番号が付き、旧番号からも開けます。移動先のメンバーは既存の履歴を閲覧できます。
+                  対応するタグ・カスタムフィールドの値だけを引き継ぎ、マイルストーンと
+                  Discord 連携は解除します。
+                </p>
+                <Button type="submit">移動する</Button>
+              </form>
+            </FormDialog>
+          )}
           <FormDialog title="タイトル・説明を編集">
             <form className="grid gap-4" action="/api/tracker" method="post">
               <Input type="hidden" name="action" value="edit-ticket-text" />

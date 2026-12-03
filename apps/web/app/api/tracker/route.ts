@@ -16,6 +16,7 @@ import {
   forumTagSettings,
   saveForumTags,
   getTicketByReference,
+  moveTicket,
   projects,
   projectAccess,
   saveDestination,
@@ -263,6 +264,12 @@ export async function POST(request: NextRequest) {
         ticketKey = (await getTicketByReference(user, created)).key;
         path = `/tickets/${ticketKey}`;
         break;
+      case "move-ticket": {
+        const moved = await moveTicket(user, id, value("source"), project);
+        ticketKey = moved.key;
+        path = `/tickets/${moved.key}`;
+        break;
+      }
       case "edit-ticket-text": {
         const ticket = await getTicketByReference(user, id);
         await editTicketText(
