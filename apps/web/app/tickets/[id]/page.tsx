@@ -153,80 +153,88 @@ export default async function Detail({
           <div className="whitespace-pre-wrap break-words">
             {ticket.description || "説明なし"}
           </div>
-          {moveTargets.length > 0 && (
-            <FormDialog title="プロジェクトを移動">
-              <form action="/api/tracker" method="post" className="grid gap-3">
-                <Input type="hidden" name="action" value="move-ticket" />
-                <Input type="hidden" name="id" value={id} />
-                <Input type="hidden" name="source" value={ticket.project} />
-                <Field>
-                  <FieldLabel htmlFor="move-project">
-                    移動先プロジェクト
-                  </FieldLabel>
-                  <NativeSelect
-                    id="move-project"
-                    name="project"
-                    defaultValue=""
-                    required
-                  >
-                    <NativeSelectOption value="" disabled>
-                      プロジェクトを選択
-                    </NativeSelectOption>
-                    {moveTargets.map(({ id, name, prefix }) => (
-                      <NativeSelectOption key={id} value={id}>
-                        {name}（{prefix}）
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                </Field>
-                <p className="text-sm text-muted-foreground">
-                  移動先で新しい番号が付き、旧番号からも開けます。移動先のメンバーは既存の履歴を閲覧できます。
-                  対応するタグ・カスタムフィールドの値を引き継ぎ、マイルストーンは解除します。
-                </p>
-                {ticket.channel && (
-                  <div className="grid gap-1">
-                    <Input type="hidden" name="unlinkDiscord" value="off" />
-                    <CheckboxField
-                      name="unlinkDiscord"
-                      value="on"
-                      defaultChecked
+          <div
+            className={`grid w-fit max-w-full gap-2 self-start${moveTargets.length > 0 ? " sm:grid-cols-2" : ""}`}
+          >
+            {moveTargets.length > 0 && (
+              <FormDialog title="プロジェクトを移動">
+                <form
+                  action="/api/tracker"
+                  method="post"
+                  className="grid gap-3"
+                >
+                  <Input type="hidden" name="action" value="move-ticket" />
+                  <Input type="hidden" name="id" value={id} />
+                  <Input type="hidden" name="source" value={ticket.project} />
+                  <Field>
+                    <FieldLabel htmlFor="move-project">
+                      移動先プロジェクト
+                    </FieldLabel>
+                    <NativeSelect
+                      id="move-project"
+                      name="project"
+                      defaultValue=""
+                      required
                     >
-                      Discord 連携を解除する
-                    </CheckboxField>
-                    <p className="text-sm text-muted-foreground">
-                      チェックを外すと、移動後も現在の連携先に通知が送られます。
-                    </p>
-                  </div>
-                )}
-                <Button type="submit">移動する</Button>
+                      <NativeSelectOption value="" disabled>
+                        プロジェクトを選択
+                      </NativeSelectOption>
+                      {moveTargets.map(({ id, name, prefix }) => (
+                        <NativeSelectOption key={id} value={id}>
+                          {name}（{prefix}）
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </Field>
+                  <p className="text-sm text-muted-foreground">
+                    移動先で新しい番号が付き、旧番号からも開けます。移動先のメンバーは既存の履歴を閲覧できます。
+                    対応するタグ・カスタムフィールドの値を引き継ぎ、マイルストーンは解除します。
+                  </p>
+                  {ticket.channel && (
+                    <div className="grid gap-1">
+                      <Input type="hidden" name="unlinkDiscord" value="off" />
+                      <CheckboxField
+                        name="unlinkDiscord"
+                        value="on"
+                        defaultChecked
+                      >
+                        Discord 連携を解除する
+                      </CheckboxField>
+                      <p className="text-sm text-muted-foreground">
+                        チェックを外すと、移動後も現在の連携先に通知が送られます。
+                      </p>
+                    </div>
+                  )}
+                  <Button type="submit">移動する</Button>
+                </form>
+              </FormDialog>
+            )}
+            <FormDialog title="タイトル・説明を編集">
+              <form className="grid gap-4" action="/api/tracker" method="post">
+                <Input type="hidden" name="action" value="edit-ticket-text" />
+                <Input type="hidden" name="id" value={id} />
+                <Field>
+                  <FieldLabel htmlFor="edit-title">タイトル</FieldLabel>
+                  <Input
+                    id="edit-title"
+                    name="title"
+                    defaultValue={ticket.title}
+                    maxLength={256}
+                    required
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="edit-description">説明</FieldLabel>
+                  <Textarea
+                    id="edit-description"
+                    name="description"
+                    defaultValue={ticket.description}
+                  />
+                </Field>
+                <Button type="submit">保存</Button>
               </form>
             </FormDialog>
-          )}
-          <FormDialog title="タイトル・説明を編集">
-            <form className="grid gap-4" action="/api/tracker" method="post">
-              <Input type="hidden" name="action" value="edit-ticket-text" />
-              <Input type="hidden" name="id" value={id} />
-              <Field>
-                <FieldLabel htmlFor="edit-title">タイトル</FieldLabel>
-                <Input
-                  id="edit-title"
-                  name="title"
-                  defaultValue={ticket.title}
-                  maxLength={256}
-                  required
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="edit-description">説明</FieldLabel>
-                <Textarea
-                  id="edit-description"
-                  name="description"
-                  defaultValue={ticket.description}
-                />
-              </Field>
-              <Button type="submit">保存</Button>
-            </form>
-          </FormDialog>
+          </div>
         </Card>
         <Card className="gap-0 p-5 space-y-4">
           <h2 className="text-lg font-semibold">コメントと履歴</h2>
