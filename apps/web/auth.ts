@@ -1,4 +1,4 @@
-import "./database";
+import { workerDatabase } from "./database";
 import {
   createCipheriv,
   createDecipheriv,
@@ -128,6 +128,65 @@ export async function actorFromToken(token: string): Promise<Actor | null> {
   };
 }
 
+async function lookupDiscordActor(
+  token: string,
+  guild: string,
+  key: string,
+  ttl: number,
+): Promise<{ member: Actor | null; expires: number }> {
+  const binding = ttl
+    ? await workerDatabase().catch(() => undefined)
+    : undefined;
+  if (binding) {
+    try {
+      const [result] = await binding.batch([
+        binding
+          .prepare(
+            "SELECT member, checked_at FROM discord_member_cache WHERE cache_key = ? AND checked_at > ?",
+          )
+          .bind(key, Date.now() - ttl),
+      ]);
+      const row = result.results[0];
+      if (row) {
+        const expires = Number(row.checked_at) + ttl;
+        const member = JSON.parse(String(row.member)) as Actor;
+        if (
+          expires > Date.now() &&
+          member.guild === guild &&
+          typeof member.id === "string" &&
+          Array.isArray(member.roles)
+        ) {
+          return { member, expires };
+        }
+      }
+    } catch {
+      console.warn("Discord member cache read failed");
+    }
+  }
+
+  const checkedAt = Date.now();
+  const member = await fetchDiscordActor(token, guild);
+  if (binding && member) {
+    try {
+      await binding.batch([
+        binding
+          .prepare("DELETE FROM discord_member_cache WHERE checked_at <= ?")
+          .bind(checkedAt - ttl),
+        binding
+          .prepare(
+            `INSERT INTO discord_member_cache(cache_key, member, checked_at) VALUES (?, ?, ?)
+           ON CONFLICT(cache_key) DO UPDATE SET member=excluded.member, checked_at=excluded.checked_at
+           WHERE excluded.checked_at > discord_member_cache.checked_at`,
+          )
+          .bind(key, JSON.stringify(member), checkedAt),
+      ]);
+    } catch {
+      console.warn("Discord member cache write failed");
+    }
+  }
+  return { member, expires: member ? checkedAt + ttl : Date.now() + 5_000 };
+}
+
 function actorInGuild(token: string, guild: string): Promise<Actor | null> {
   const key = `${guild}:${createHash("sha256").update(token).digest("hex")}`;
   const cached = actorLookups.get(key);
@@ -142,20 +201,22 @@ function actorInGuild(token: string, guild: string): Promise<Actor | null> {
     if (!oldest.done) actorLookups.delete(oldest.value);
   }
 
+  const ttl = discordActorCacheTtlMs();
   const lookup: ActorLookup = {
     expires: Infinity,
-    result: fetchDiscordActor(token, guild),
+    result: lookupDiscordActor(token, guild, key, ttl).then(
+      ({ member, expires }) => {
+        lookup.expires = expires;
+        return member;
+      },
+      (error: unknown) => {
+        lookup.expires =
+          error instanceof DiscordAuthUnavailable ? error.retryAt : Date.now();
+        throw error;
+      },
+    ),
   };
   actorLookups.set(key, lookup);
-  void lookup.result.then(
-    (member) => {
-      lookup.expires = Date.now() + (member ? discordActorCacheTtlMs() : 5_000);
-    },
-    (error: unknown) => {
-      lookup.expires =
-        error instanceof DiscordAuthUnavailable ? error.retryAt : Date.now();
-    },
-  );
   return lookup.result;
 }
 
