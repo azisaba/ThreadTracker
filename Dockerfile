@@ -6,7 +6,7 @@ COPY apps/web/package.json apps/web/package.json
 COPY apps/discord-bot/package.json apps/discord-bot/package.json
 COPY packages/core/package.json packages/core/package.json
 COPY packages/db/package.json packages/db/package.json
-RUN npm ci --omit=dev --workspace apps/discord-bot
+RUN pnpm ci --prod -F @threadtracker/discord-bot
 COPY packages/ packages/
 WORKDIR /app/apps/discord-bot
 COPY apps/discord-bot/index.ts apps/discord-bot/tracker-api.ts ./
