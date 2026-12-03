@@ -26,7 +26,7 @@ jobs:
         with:
           api_key: ${{ secrets.OPENAI_API_KEY }}
           backend: 'agents'
-          model: gpt-6.2-sol
+          model: gpt-6-luna
           publish_target: wiki
           github_token: ${{ github.token }}
           instructions_file: .github/codewiki-instructions.md
