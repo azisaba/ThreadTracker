@@ -142,7 +142,9 @@ export default async function Detail({
     <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
       <div className="space-y-5">
         <Card className="gap-0 p-5 space-y-4">
-          <div className="break-all text-xs text-slate-500">{ticket.key}</div>
+          <div className="break-all text-xs text-muted-foreground">
+            {ticket.key}
+          </div>
           <h1 className="break-words text-3xl font-bold">{ticket.title}</h1>
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             報告者
@@ -264,7 +266,7 @@ export default async function Detail({
           </form>
           {activity.map((entry) => (
             <article
-              className="space-y-2 border-t border-slate-100 pt-3"
+              className="space-y-2 border-t border-border pt-3"
               key={entry.id}
             >
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">

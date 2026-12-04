@@ -41,13 +41,13 @@ export function FormDialog({
           {triggerIcon ?? triggerLabel ?? title}
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[90vh] overflow-auto bg-white text-slate-900">
+      <DialogContent className="max-h-[90vh] overflow-auto bg-background text-foreground">
         <DialogTitle>{title}</DialogTitle>
         <DialogDescription className="sr-only">
           必要な項目を入力して保存します。
         </DialogDescription>
         {children}
-        <DialogClose className="justify-self-start text-sm text-slate-600">
+        <DialogClose className="justify-self-start text-sm text-muted-foreground">
           キャンセル
         </DialogClose>
       </DialogContent>

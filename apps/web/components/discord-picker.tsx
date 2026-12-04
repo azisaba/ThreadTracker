@@ -93,7 +93,7 @@ export function DiscordPicker({
               type="button"
               variant="ghost"
               size="sm"
-              className="rounded bg-slate-100 px-2 py-1 text-xs"
+              className="rounded bg-muted px-2 py-1 text-xs"
               key={option.id}
               onClick={() =>
                 choose(selected.filter((item) => item.id !== option.id))
@@ -133,12 +133,12 @@ export function DiscordPicker({
         </Button>
       </div>
       {message && (
-        <p className="text-xs text-slate-600" role="status">
+        <p className="text-xs text-muted-foreground" role="status">
           {message}
         </p>
       )}
       {choices.length > 0 && (
-        <ul className="max-h-36 overflow-auto rounded border border-slate-200">
+        <ul className="max-h-36 overflow-auto rounded border border-border">
           {choices.map((option) => (
             <li key={option.id}>
               <Button

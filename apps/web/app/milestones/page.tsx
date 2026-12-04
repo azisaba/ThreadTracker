@@ -91,10 +91,10 @@ export default async function Milestones() {
             </div>
             {project.milestones.map((item) => (
               <div
-                className="flex flex-wrap items-center gap-4 border-t border-slate-100 py-3"
+                className="flex flex-wrap items-center gap-4 border-t border-border py-3"
                 key={item.id}
               >
-                <span title={item.id} className="text-xs text-slate-500">
+                <span title={item.id} className="text-xs text-muted-foreground">
                   {item.id.slice(0, 8)}
                 </span>
                 <Link

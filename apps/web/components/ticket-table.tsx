@@ -339,7 +339,7 @@ export function TicketTable({
           <>
             <span className="font-medium">{value}</span>
             {data?.overdue && (
-              <span className="ml-2 text-xs text-red-700">期限超過</span>
+              <span className="ml-2 text-xs text-destructive">期限超過</span>
             )}
           </>
         ),

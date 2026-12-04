@@ -620,7 +620,7 @@ export default async function Projects() {
                       ["tag", "タグ"],
                     ].map(([kind, label]) => (
                       <div
-                        className="space-y-2 border-t border-slate-100 pt-3"
+                        className="space-y-2 border-t border-border pt-3"
                         key={kind}
                       >
                         <div className="flex items-center gap-2">
@@ -657,7 +657,7 @@ export default async function Projects() {
                         </ul>
                       </div>
                     ))}
-                    <div className="space-y-2 border-t border-slate-100 pt-3">
+                    <div className="space-y-2 border-t border-border pt-3">
                       <div className="flex items-center gap-2">
                         <h3 className="font-medium">カスタムフィールド</h3>
                         <ProjectFieldDialog
