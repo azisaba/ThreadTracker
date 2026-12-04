@@ -118,6 +118,15 @@ export function LayoutFrame({ children }: { children: ReactNode }) {
                   <SettingOption value="standard">標準</SettingOption>
                   <SettingOption value="full">全幅</SettingOption>
                 </DropdownMenu.RadioGroup>
+                <DropdownMenu.Separator className="my-1 border-t border-border" />
+                <DropdownMenu.Item asChild>
+                  <Link
+                    href="/settings/tokens"
+                    className="block rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent data-highlighted:text-accent-foreground"
+                  >
+                    個人用 API トークン
+                  </Link>
+                </DropdownMenu.Item>
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>

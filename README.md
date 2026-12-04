@@ -68,3 +68,7 @@ Bot とアプリコマンドを対象サーバーにインストールし、連�
 npm run check
 npm run build
 ```
+
+## REST API
+
+個人用 API トークンの発行とエンドポイントは [REST API ドキュメント](API.md) を参照してください。
